@@ -13,6 +13,7 @@ interface MusicPlayerProps {
   pausedForMic: boolean;
   botId: BotId;
   onPlayingChange: (playing: boolean) => void;
+  onEnded?: () => void;
   onClose: () => void;
 }
 
@@ -33,6 +34,7 @@ export function MusicPlayer({
   pausedForMic,
   botId,
   onPlayingChange,
+  onEnded,
   onClose,
 }: MusicPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -129,6 +131,11 @@ export function MusicPlayer({
         onEnded={() => {
           onPlayingChange(false);
           setCurrentTime(0);
+          if (onEnded) {
+            onEnded();
+          } else {
+            onClose();
+          }
         }}
         onError={() => {
           setPlaybackError(

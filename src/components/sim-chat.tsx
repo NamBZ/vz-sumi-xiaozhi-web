@@ -263,6 +263,7 @@ export function SimChat({ bots }: SimChatProps) {
       } else if (action === "stop") {
         setMusicPlaying(false);
         setCurrentTrack(null);
+        setShowMusicSearch(false);
       }
     },
   });
@@ -545,6 +546,11 @@ export function SimChat({ bots }: SimChatProps) {
             pausedForMic={chat.isRecording}
             botId={selectedBotId}
             onPlayingChange={setMusicPlaying}
+            onEnded={() => {
+              setMusicPlaying(false);
+              setCurrentTrack(null);
+              setShowMusicSearch(false);
+            }}
             onClose={() => {
               setMusicPlaying(false);
               setCurrentTrack(null);
