@@ -16,7 +16,12 @@ import {
 import { FlagIcon, MascotSvg } from "@/components/svg-icons";
 import { useXiaozhiChat } from "@/hooks/use-xiaozhi-chat";
 import { getEmotionMeta } from "@/lib/emotions";
-import type { BotId, ChatMessage, PublicBotInfo } from "@/lib/xiaozhi-types";
+import {
+  DEFAULT_MAX_TEXT_LENGTH,
+  type BotId,
+  type ChatMessage,
+  type PublicBotInfo,
+} from "@/lib/xiaozhi-types";
 
 interface SimChatProps {
   bots: PublicBotInfo[];
@@ -33,6 +38,7 @@ interface UiCopy {
   speaking: string;
   error: string;
   recordingHint: string;
+  limitReachedHint: string;
   clearTitle: string;
   muteTitle: string;
   unmuteTitle: string;
@@ -51,15 +57,16 @@ const UI_COPY: Record<BotId, UiCopy> = {
     listening: "Đang nghe bạn nói...",
     speaking: "Đang trả lời...",
     error: "Mất kết nối",
-    recordingHint: "Đang thu âm — nhấn lại micro để gửi",
+    recordingHint: "Đang nghe — nói xong sẽ tự gửi (nhấn micro để dừng)",
+    limitReachedHint: "Đã đạt giới hạn ký tự — vui lòng dùng Voice để gửi văn bản dài",
     clearTitle: "Làm mới cuộc trò chuyện",
     muteTitle: "Tắt âm thanh",
     unmuteTitle: "Bật âm thanh",
     stopLabel: "Dừng",
     suggestions: [
       "Chào bạn nha!",
-      "Kể một câu chuyện cười đi",
-      "Hôm nay bạn thấy thế nào?",
+      "Kể chuyện cười",
+      "Bạn khỏe không?",
     ],
   },
   en: {
@@ -72,15 +79,16 @@ const UI_COPY: Record<BotId, UiCopy> = {
     listening: "Listening...",
     speaking: "Replying...",
     error: "Disconnected",
-    recordingHint: "Listening — tap mic again to send",
+    recordingHint: "Listening — auto-sends when you pause (tap mic to stop)",
+    limitReachedHint: "Character limit reached — please use Voice for longer messages",
     clearTitle: "New conversation",
     muteTitle: "Mute audio",
     unmuteTitle: "Unmute audio",
     stopLabel: "Stop",
     suggestions: [
-      "Hey! How are you today?",
-      "Tell me a quick joke!",
-      "What can we talk about?",
+      "Hey there!",
+      "Tell me a joke",
+      "How are you?",
     ],
   },
 };
@@ -168,17 +176,23 @@ export function SimChat({ bots }: SimChatProps) {
   );
 
   const copy = UI_COPY[selectedBotId];
-  const chat = useXiaozhiChat(selectedBotId, Boolean(activeBot?.available), "manual");
+  const maxTextLength = activeBot?.maxTextLength ?? DEFAULT_MAX_TEXT_LENGTH;
+  const atLimit = inputText.length >= maxTextLength;
+  const chat = useXiaozhiChat(selectedBotId, Boolean(activeBot?.available), "auto");
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setInputText((prev) => (prev.length > maxTextLength ? prev.slice(0, maxTextLength) : prev));
+  }, [maxTextLength, selectedBotId]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [chat.messages, selectedBotId]);
 
   const handleSend = async (textOverride?: string) => {
-    const text = (textOverride ?? inputText).trim();
+    const text = (textOverride ?? inputText).trim().slice(0, maxTextLength);
     if (!text || !activeBot?.available) return;
     if (!textOverride) setInputText("");
     await chat.sendTextMessage(text);
@@ -401,6 +415,12 @@ export function SimChat({ bots }: SimChatProps) {
             </div>
           ) : null}
 
+          {atLimit && !chat.isRecording ? (
+            <p className="mb-2 px-1 text-[11px] font-medium text-amber-700">
+              {copy.limitReachedHint}
+            </p>
+          ) : null}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -440,17 +460,31 @@ export function SimChat({ bots }: SimChatProps) {
               </button>
             ) : null}
 
-            {/* Text Input */}
-            <input
-              ref={inputRef}
-              type="text"
-              value={inputText}
-              disabled={!activeBot?.available}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder={copy.placeholder}
-              autoComplete="off"
-              className="h-11 min-w-0 flex-1 rounded-full border border-slate-200 bg-slate-50 px-4 text-[15px] text-slate-900 placeholder-slate-400 outline-none transition focus:border-amber-400 focus:bg-white focus:ring-2 focus:ring-amber-300/40 disabled:cursor-not-allowed disabled:opacity-60"
-            />
+            {/* Text Input with XiaoZhi Length Limit */}
+            <div className="relative min-w-0 flex-1">
+              <input
+                ref={inputRef}
+                type="text"
+                value={inputText}
+                maxLength={maxTextLength}
+                disabled={!activeBot?.available}
+                onChange={(e) => setInputText(e.target.value.slice(0, maxTextLength))}
+                placeholder={copy.placeholder}
+                autoComplete="off"
+                className={`h-11 w-full rounded-full border bg-slate-50 pr-14 pl-4 text-[15px] text-slate-900 placeholder-slate-400 outline-none transition focus:bg-white focus:ring-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+                  atLimit
+                    ? "border-amber-400 focus:border-amber-500 focus:ring-amber-300/40"
+                    : "border-slate-200 focus:border-amber-400 focus:ring-amber-300/40"
+                }`}
+              />
+              <span
+                className={`pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2 font-mono text-[11px] font-medium ${
+                  atLimit ? "text-amber-700" : "text-slate-400"
+                }`}
+              >
+                {inputText.length}/{maxTextLength}
+              </span>
+            </div>
 
             {/* Send Button */}
             <button

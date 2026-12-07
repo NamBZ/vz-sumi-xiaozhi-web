@@ -10,6 +10,15 @@ export class StreamingPcmPlayer {
   private sampleRate = 24000;
   private volume = 0.8;
   private muted = false;
+  private onPlaybackDrainedCallback: (() => void) | null = null;
+
+  setOnPlaybackDrained(callback: (() => void) | null): void {
+    this.onPlaybackDrainedCallback = callback;
+  }
+
+  isPlaybackIdle(): boolean {
+    return this.activeSources.size === 0;
+  }
 
   setSampleRate(rate: number): void {
     if (rate > 0 && rate !== this.sampleRate) {
@@ -68,6 +77,10 @@ export class StreamingPcmPlayer {
     source.onended = () => {
       this.activeSources.delete(source);
       source.disconnect();
+      if (this.activeSources.size === 0) {
+        this.nextStartTime = 0;
+        this.onPlaybackDrainedCallback?.();
+      }
     };
     source.start(scheduledAt);
   }

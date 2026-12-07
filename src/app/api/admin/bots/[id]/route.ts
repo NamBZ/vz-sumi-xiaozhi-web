@@ -40,6 +40,9 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
   if (body.protocolVersion === 1 || body.protocolVersion === 2 || body.protocolVersion === 3) {
     update.protocolVersion = body.protocolVersion as ProtocolVersion;
   }
+  if (typeof body.maxTextLength === "number" && Number.isFinite(body.maxTextLength)) {
+    update.maxTextLength = Math.round(body.maxTextLength);
+  }
 
   const error = validateBotUpdate(update);
   if (error) {

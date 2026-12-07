@@ -7,6 +7,7 @@ import {
 } from "../lib/ws-binary-framing";
 import { isBotAvailable, loadBot } from "./bot-store";
 import {
+  DEFAULT_MAX_TEXT_LENGTH,
   OPUS_FRAME_DURATION_MS,
   UPLINK_FRAME_SAMPLES,
   UPLINK_SAMPLE_RATE,
@@ -21,7 +22,6 @@ type OpusSampleRate = 8000 | 12000 | 16000 | 24000 | 48000;
 
 const UPLINK_FRAME_BYTES = UPLINK_FRAME_SAMPLES * 2; // 16-bit PCM mono = 1920 bytes
 const HELLO_TIMEOUT_MS = 10_000;
-const MAX_TEXT_LENGTH = 1000;
 // Protocol frames may contain server details; only forward them to clients when debugging.
 const DEBUG_PROTOCOL = process.env.XIAOZHI_DEBUG === "1";
 
@@ -51,6 +51,7 @@ export class XiaozhiBridgeSession {
 
   private config: BridgeConnectPayload | null = null;
   private protocolVersion: ProtocolVersion = 1;
+  private maxTextLength = DEFAULT_MAX_TEXT_LENGTH;
   private sessionId = "";
   private serverSampleRate: OpusSampleRate = 24000;
   private serverFrameDuration = OPUS_FRAME_DURATION_MS;
@@ -145,6 +146,7 @@ export class XiaozhiBridgeSession {
             clientId: bot.clientId,
             boardName: bot.boardName,
             firmwareVersion: bot.firmwareVersion,
+            maxTextLength: bot.maxTextLength,
             volume: msg.volume,
             muted: msg.muted,
           }
@@ -156,7 +158,10 @@ export class XiaozhiBridgeSession {
         this.sendToClient({ type: "bridge_closed", reason: "client_disconnect" });
         break;
       case "send_text": {
-        const text = typeof msg.text === "string" ? msg.text.trim().slice(0, MAX_TEXT_LENGTH) : "";
+        const text =
+          typeof msg.text === "string"
+            ? msg.text.trim().slice(0, this.maxTextLength)
+            : "";
         if (!text || !this.ready) return;
         // Port of Protocol::SendWakeWordDetected (listen/detect) for text input
         this.sendUpstreamJson(
@@ -308,6 +313,12 @@ export class XiaozhiBridgeSession {
       config.protocolVersion === 2 || config.protocolVersion === 3
         ? config.protocolVersion
         : 1;
+    this.maxTextLength =
+      typeof config.maxTextLength === "number" &&
+      Number.isInteger(config.maxTextLength) &&
+      config.maxTextLength >= 1
+        ? Math.min(1000, config.maxTextLength)
+        : DEFAULT_MAX_TEXT_LENGTH;
     this.volume =
       typeof config.volume === "number" && Number.isFinite(config.volume)
         ? Math.max(0, Math.min(100, Math.round(config.volume)))

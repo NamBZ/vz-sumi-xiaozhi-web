@@ -132,6 +132,7 @@ export function AdminDashboard({ initialBots }: AdminDashboardProps) {
           wsUrl: target.wsUrl,
           wsToken: target.wsToken,
           protocolVersion: target.protocolVersion,
+          maxTextLength: target.maxTextLength,
         }),
       });
       const data = (await res.json()) as { bot?: BotConfig; error?: string };
@@ -913,6 +914,31 @@ export function AdminDashboard({ initialBots }: AdminDashboardProps) {
                 <option value={2}>v2 (Timestamp header)</option>
                 <option value={3}>v3 (Compact header)</option>
               </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Giới hạn ký tự nhập văn bản (Text input)
+              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={bot.maxTextLength}
+                  onChange={(e) =>
+                    updateLocalBot(activeTab, {
+                      maxTextLength: Math.max(1, Math.min(1000, Number(e.target.value) || 1)),
+                    })
+                  }
+                  className="w-28 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-amber-400 focus:bg-white"
+                />
+                <p className="text-xs text-slate-500">
+                  Mặc định <strong className="text-slate-700">16 ký tự</strong> (giới hạn{" "}
+                  <code className="font-mono">listen/detect</code> của xiaozhi.me). Có thể tăng lên
+                  nếu dùng server tự host.
+                </p>
+              </div>
             </div>
           </div>
         </section>

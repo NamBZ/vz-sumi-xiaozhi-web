@@ -12,6 +12,7 @@ import {
   BOT_IDS,
   DEFAULT_BOARD_NAME,
   DEFAULT_FIRMWARE_VERSION,
+  DEFAULT_MAX_TEXT_LENGTH,
   DEFAULT_OTA_URL,
   type BotConfig,
   type BotId,
@@ -55,6 +56,7 @@ function createDefaultBot(id: BotId): BotConfig {
     wsUrl: "",
     wsToken: "",
     protocolVersion: 1,
+    maxTextLength: DEFAULT_MAX_TEXT_LENGTH,
     activated: false,
     updatedAt: Date.now(),
   };
@@ -67,6 +69,13 @@ function normalizeBot(id: BotId, raw: unknown): BotConfig {
   const str = (v: unknown, fallback: string) =>
     typeof v === "string" ? v.trim() : fallback;
   const pv: ProtocolVersion = r.protocolVersion === 2 || r.protocolVersion === 3 ? r.protocolVersion : 1;
+  const maxTextLength =
+    typeof r.maxTextLength === "number" &&
+    Number.isInteger(r.maxTextLength) &&
+    r.maxTextLength >= 1 &&
+    r.maxTextLength <= 1000
+      ? r.maxTextLength
+      : base.maxTextLength;
 
   return {
     id,
@@ -86,6 +95,7 @@ function normalizeBot(id: BotId, raw: unknown): BotConfig {
     wsUrl: str(r.wsUrl, ""),
     wsToken: str(r.wsToken, ""),
     protocolVersion: pv,
+    maxTextLength,
     activated: Boolean(r.activated),
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : base.updatedAt,
   };
@@ -142,6 +152,14 @@ export function validateBotUpdate(update: BotUpdate): string | null {
   if (update.greeting !== undefined && update.greeting.length > 500) {
     return "Lời chào tối đa 500 ký tự";
   }
+  if (
+    update.maxTextLength !== undefined &&
+    (!Number.isInteger(update.maxTextLength) ||
+      update.maxTextLength < 1 ||
+      update.maxTextLength > 1000)
+  ) {
+    return "Giới hạn ký tự nhập phải là số nguyên từ 1 đến 1000";
+  }
   return null;
 }
 
@@ -174,6 +192,7 @@ export function toPublicBot(bot: BotConfig): PublicBotInfo {
     displayName: bot.displayName,
     language: bot.language,
     greeting: bot.greeting,
+    maxTextLength: bot.maxTextLength,
     available: isBotAvailable(bot),
   };
 }

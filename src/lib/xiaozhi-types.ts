@@ -98,6 +98,7 @@ export interface BridgeConnectPayload {
   clientId: string;
   boardName: string;
   firmwareVersion: string;
+  maxTextLength: number;
   volume?: number;
   muted?: boolean;
 }
@@ -124,6 +125,7 @@ export interface BotConfig {
   wsUrl: string;
   wsToken: string;
   protocolVersion: ProtocolVersion;
+  maxTextLength: number;
   activated: boolean;
   updatedAt: number;
 }
@@ -134,6 +136,7 @@ export interface PublicBotInfo {
   displayName: string;
   language: string;
   greeting: string;
+  maxTextLength: number;
   available: boolean;
 }
 
@@ -171,6 +174,7 @@ export const DEFAULT_XIAOZHI_WS_URL = "wss://api.tenclass.net/xiaozhi/v1/";
 export const DEFAULT_BOARD_NAME = "xiaozhi-web";
 export const DEFAULT_FIRMWARE_VERSION = "2.6.0";
 export const DEFAULT_LANGUAGE = "vi-VN";
+export const DEFAULT_MAX_TEXT_LENGTH = 16;
 export const UPLINK_SAMPLE_RATE = 16000;
 export const OPUS_FRAME_DURATION_MS = 60;
 export const UPLINK_FRAME_SAMPLES =

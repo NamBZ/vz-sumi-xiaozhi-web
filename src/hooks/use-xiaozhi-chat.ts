@@ -64,6 +64,8 @@ export function useXiaozhiChat(
   const activeAssistantMsgIdRef = useRef<string | null>(null);
   const lastTypedTextRef = useRef<{ text: string; at: number } | null>(null);
   const autoContinueVoiceRef = useRef(false);
+  const ttsStopReceivedRef = useRef(false);
+  const resumeListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const micLevelTsRef = useRef(0);
 
   const readyResolverRef = useRef<{
@@ -86,6 +88,13 @@ export function useXiaozhiChat(
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify(cmd));
     return true;
+  }, []);
+
+  const clearResumeTimer = useCallback(() => {
+    if (resumeListenTimerRef.current) {
+      clearTimeout(resumeListenTimerRef.current);
+      resumeListenTimerRef.current = null;
+    }
   }, []);
 
   const getPlayer = useCallback((): StreamingPcmPlayer => {
@@ -161,6 +170,41 @@ export function useXiaozhiChat(
     );
   }, []);
 
+  const finishSpeakingTurn = useCallback(() => {
+    ttsStopReceivedRef.current = false;
+    clearResumeTimer();
+    if (deviceStateRef.current !== "speaking") return;
+
+    if (autoContinueVoiceRef.current && listeningModeRef.current === "auto") {
+      // Wait briefly after speaker drains so room echo settles before re-opening mic.
+      resumeListenTimerRef.current = setTimeout(() => {
+        resumeListenTimerRef.current = null;
+        if (
+          autoContinueVoiceRef.current &&
+          connectionStatusRef.current === "connected" &&
+          deviceStateRef.current === "speaking"
+        ) {
+          void startMicInternal("auto");
+        }
+      }, 200);
+    } else {
+      setDeviceStateSynced("idle");
+    }
+  }, [clearResumeTimer, setDeviceStateSynced, startMicInternal]);
+
+  // Keep player's playback-drained callback in sync (ports ESP32 MAIN_EVENT_PLAYBACK_DRAINED).
+  useEffect(() => {
+    const player = getPlayer();
+    player.setOnPlaybackDrained(() => {
+      if (ttsStopReceivedRef.current && deviceStateRef.current === "speaking") {
+        finishSpeakingTurn();
+      }
+    });
+    return () => {
+      player.setOnPlaybackDrained(null);
+    };
+  }, [finishSpeakingTurn, getPlayer]);
+
   const handleXiaozhiJson = useCallback(
     (payload: Record<string, unknown>) => {
       const type = typeof payload.type === "string" ? payload.type : "";
@@ -168,6 +212,14 @@ export function useXiaozhiChat(
       if (type === "stt") {
         const text = typeof payload.text === "string" ? payload.text.trim() : "";
         if (!text) return;
+
+        // In auto mode, stop capturing as soon as server VAD finalizes the utterance.
+        if (
+          listeningModeRef.current === "auto" &&
+          recorderRef.current?.isRecording()
+        ) {
+          stopMicInternal(false);
+        }
 
         const lastTyped = lastTypedTextRef.current;
         if (lastTyped && lastTyped.text === text && Date.now() - lastTyped.at < 4000) {
@@ -201,6 +253,8 @@ export function useXiaozhiChat(
         const state = typeof payload.state === "string" ? payload.state : "";
         if (state === "start") {
           abortedRef.current = false;
+          ttsStopReceivedRef.current = false;
+          clearResumeTimer();
           if (recorderRef.current?.isRecording()) {
             stopMicInternal(false);
           }
@@ -246,13 +300,14 @@ export function useXiaozhiChat(
         if (state === "stop") {
           finalizeAssistantStream();
           if (deviceStateRef.current === "speaking") {
-            if (
-              autoContinueVoiceRef.current &&
-              listeningModeRef.current === "auto"
-            ) {
-              void startMicInternal("auto");
+            const playbackIdle =
+              mutedRef.current || (playerRef.current?.isPlaybackIdle() ?? true);
+            if (playbackIdle) {
+              finishSpeakingTurn();
             } else {
-              setDeviceStateSynced("idle");
+              // Defer transition until queued browser TTS audio finishes playing
+              // (matches ESP32 Application::HandleStateChangedEvent pending_listening_start_).
+              ttsStopReceivedRef.current = true;
             }
           }
           return;
@@ -266,12 +321,24 @@ export function useXiaozhiChat(
           typeof payload.emotion === "string" ? payload.emotion : "warning";
         setEmotion(alertEmotion);
         if (status || message) {
+          const isDetectLimitError =
+            /detect is only for wake words|do not send long texts|仅用于唤醒词|不要传长文本/i.test(
+              `${status} ${message}`
+            );
+          const content = isDetectLimitError
+            ? botIdRef.current === "en"
+              ? "Please use Voice to send long messages"
+              : "Vui lòng dùng Voice để gửi văn bản dài"
+            : status && message
+            ? `${status}: ${message}`
+            : status || message;
+
           setMessages((prev) => [
             ...prev,
             {
               id: makeId("sys"),
               role: "system",
-              content: status && message ? `${status}: ${message}` : status || message,
+              content,
               emotion: alertEmotion,
               source: "alert",
               timestamp: Date.now(),
@@ -280,11 +347,19 @@ export function useXiaozhiChat(
         }
       }
     },
-    [finalizeAssistantStream, setDeviceStateSynced, startMicInternal, stopMicInternal]
+    [
+      clearResumeTimer,
+      finalizeAssistantStream,
+      finishSpeakingTurn,
+      setDeviceStateSynced,
+      stopMicInternal,
+    ]
   );
 
   const disconnect = useCallback(() => {
     autoContinueVoiceRef.current = false;
+    ttsStopReceivedRef.current = false;
+    clearResumeTimer();
     stopMicInternal(false);
     playerRef.current?.stop();
     finalizeAssistantStream();
@@ -309,6 +384,7 @@ export function useXiaozhiChat(
     setConnectionStatusSynced("disconnected");
     setDeviceStateSynced("idle");
   }, [
+    clearResumeTimer,
     finalizeAssistantStream,
     setConnectionStatusSynced,
     setDeviceStateSynced,
@@ -482,12 +558,20 @@ export function useXiaozhiChat(
   const abort = useCallback(() => {
     abortedRef.current = true;
     autoContinueVoiceRef.current = false;
+    ttsStopReceivedRef.current = false;
+    clearResumeTimer();
     playerRef.current?.stop();
     stopMicInternal(false);
     finalizeAssistantStream();
     sendBridgeCommand({ type: "abort" });
     setDeviceStateSynced("idle");
-  }, [finalizeAssistantStream, sendBridgeCommand, setDeviceStateSynced, stopMicInternal]);
+  }, [
+    clearResumeTimer,
+    finalizeAssistantStream,
+    sendBridgeCommand,
+    setDeviceStateSynced,
+    stopMicInternal,
+  ]);
 
   const sendTextMessage = useCallback(
     async (rawText: string): Promise<boolean> => {
@@ -518,6 +602,8 @@ export function useXiaozhiChat(
 
       abortedRef.current = false;
       autoContinueVoiceRef.current = false;
+      ttsStopReceivedRef.current = false;
+      clearResumeTimer();
       lastTypedTextRef.current = { text, at: Date.now() };
 
       setMessages((prev) => [
@@ -534,6 +620,7 @@ export function useXiaozhiChat(
       return sendBridgeCommand({ type: "send_text", text });
     },
     [
+      clearResumeTimer,
       connect,
       finalizeAssistantStream,
       getPlayer,
@@ -545,6 +632,8 @@ export function useXiaozhiChat(
   const startVoiceListening = useCallback(async () => {
     const mode = listeningModeRef.current;
     setErrorBanner(null);
+    clearResumeTimer();
+    ttsStopReceivedRef.current = false;
     if (!mutedRef.current) {
       await getPlayer().ensureUnlocked();
     }
@@ -568,6 +657,7 @@ export function useXiaozhiChat(
     autoContinueVoiceRef.current = mode === "auto";
     await startMicInternal(mode);
   }, [
+    clearResumeTimer,
     connect,
     finalizeAssistantStream,
     getPlayer,
@@ -577,11 +667,13 @@ export function useXiaozhiChat(
 
   const stopVoiceListening = useCallback(() => {
     autoContinueVoiceRef.current = false;
+    ttsStopReceivedRef.current = false;
+    clearResumeTimer();
     if (deviceStateRef.current === "listening" || recorderRef.current?.isRecording()) {
       stopMicInternal(true);
       setDeviceStateSynced("idle");
     }
-  }, [setDeviceStateSynced, stopMicInternal]);
+  }, [clearResumeTimer, setDeviceStateSynced, stopMicInternal]);
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current;
@@ -590,13 +682,16 @@ export function useXiaozhiChat(
     if (next) {
       playerRef.current?.stop();
       playerRef.current?.setMuted(true);
+      if (ttsStopReceivedRef.current && deviceStateRef.current === "speaking") {
+        finishSpeakingTurn();
+      }
     } else {
       const player = getPlayer();
       player.setMuted(false);
       void player.ensureUnlocked();
     }
     sendBridgeCommand({ type: "set_muted", muted: next });
-  }, [getPlayer, sendBridgeCommand]);
+  }, [finishSpeakingTurn, getPlayer, sendBridgeCommand]);
 
   const clearMessages = useCallback(() => {
     activeAssistantMsgIdRef.current = null;
@@ -606,6 +701,7 @@ export function useXiaozhiChat(
 
   useEffect(() => {
     return () => {
+      clearResumeTimer();
       recorderRef.current?.stop();
       playerRef.current?.dispose();
       const ws = wsRef.current;
@@ -618,7 +714,7 @@ export function useXiaozhiChat(
         }
       }
     };
-  }, []);
+  }, [clearResumeTimer]);
 
   return {
     connectionStatus,
