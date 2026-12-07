@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StreamingPcmPlayer } from "@/lib/audio-player";
 import { MicrophonePcmRecorder } from "@/lib/audio-recorder";
+import { VoiceActivityGate } from "@/lib/voice-activity-gate";
 import type {
   BotId,
   BridgeToClientMessage,
@@ -52,6 +53,7 @@ export function useXiaozhiChat(
   const [volume, setVolumeState] = useState(80);
   const [muted, setMutedState] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isSpeechActive, setIsSpeechActive] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
 
   const botIdRef = useRef(botId);
@@ -66,6 +68,8 @@ export function useXiaozhiChat(
   const wsRef = useRef<WebSocket | null>(null);
   const playerRef = useRef<StreamingPcmPlayer | null>(null);
   const recorderRef = useRef<MicrophonePcmRecorder | null>(null);
+  const vadGateRef = useRef<VoiceActivityGate>(new VoiceActivityGate());
+  const serverListeningStartedRef = useRef(false);
 
   const deviceStateRef = useRef<DeviceState>("idle");
   const connectionStatusRef = useRef<ConnectionStatus>("disconnected");
@@ -121,9 +125,13 @@ export function useXiaozhiChat(
       if (recorderRef.current?.isRecording()) {
         recorderRef.current.stop();
       }
+      vadGateRef.current.reset();
+      const hadStartedOnServer = serverListeningStartedRef.current;
+      serverListeningStartedRef.current = false;
       setIsRecording(false);
+      setIsSpeechActive(false);
       setMicLevel(0);
-      if (sendStopToServer) {
+      if (sendStopToServer && hadStartedOnServer) {
         sendBridgeCommand({ type: "stop_listening" });
       }
     },
@@ -137,24 +145,47 @@ export function useXiaozhiChat(
       }
       if (recorderRef.current.isRecording()) return;
 
-      sendBridgeCommand({ type: "start_listening", mode });
+      vadGateRef.current.reset();
+      serverListeningStartedRef.current = false;
+      setIsSpeechActive(false);
       setDeviceStateSynced("listening");
 
       try {
         await recorderRef.current.start({
-          onPcmFrame: (pcmBuffer, level) => {
-            const ws = wsRef.current;
-            if (
-              ws &&
-              ws.readyState === WebSocket.OPEN &&
-              deviceStateRef.current === "listening"
-            ) {
-              ws.send(pcmBuffer);
-            }
+          onPcmFrame: (pcmBuffer, level, rms) => {
             const now = performance.now();
             if (now - micLevelTsRef.current > 50) {
               micLevelTsRef.current = now;
               setMicLevel(level);
+            }
+
+            if (deviceStateRef.current !== "listening") return;
+
+            const gate = vadGateRef.current.processFrame(pcmBuffer, rms);
+            const ws = wsRef.current;
+
+            if (gate.speechStarted) {
+              serverListeningStartedRef.current = sendBridgeCommand({
+                type: "start_listening",
+                mode,
+              });
+              setIsSpeechActive(true);
+            }
+
+            if (
+              gate.framesToSend.length > 0 &&
+              serverListeningStartedRef.current &&
+              ws &&
+              ws.readyState === WebSocket.OPEN
+            ) {
+              for (const frame of gate.framesToSend) {
+                ws.send(frame);
+              }
+            }
+
+            if (gate.silenceTimeout && serverListeningStartedRef.current) {
+              // Fallback if server VAD did not finalize after sustained trailing silence.
+              stopMicInternal(true);
             }
           },
           onError: (msg) => setErrorBanner(msg),
@@ -164,12 +195,11 @@ export function useXiaozhiChat(
         setErrorBanner(
           err instanceof Error ? err.message : "Không thể mở micro."
         );
-        sendBridgeCommand({ type: "stop_listening" });
+        stopMicInternal(false);
         setDeviceStateSynced("idle");
-        setIsRecording(false);
       }
     },
-    [sendBridgeCommand, setDeviceStateSynced]
+    [sendBridgeCommand, setDeviceStateSynced, stopMicInternal]
   );
 
   const finalizeAssistantStream = useCallback(() => {
@@ -759,6 +789,7 @@ export function useXiaozhiChat(
     volume,
     muted,
     isRecording,
+    isSpeechActive,
     micLevel,
     connect,
     disconnect,

@@ -1,7 +1,7 @@
 import { UPLINK_FRAME_SAMPLES, UPLINK_SAMPLE_RATE } from "./xiaozhi-types";
 
 export interface RecorderCallbacks {
-  onPcmFrame: (pcm16Buffer: ArrayBuffer, level: number) => void;
+  onPcmFrame: (pcm16Buffer: ArrayBuffer, level: number, rms: number) => void;
   onError?: (message: string) => void;
 }
 
@@ -42,7 +42,7 @@ class XiaozhiPcmCaptureProcessor extends AudioWorkletProcessor {
         const rms = Math.sqrt(this.sumSquares / this.frameSamples);
         const level = Math.min(1, rms * 4.5);
         const transfer = this.outBuffer.buffer;
-        this.port.postMessage({ pcm: transfer, level }, [transfer]);
+        this.port.postMessage({ pcm: transfer, level, rms }, [transfer]);
         this.outBuffer = new Int16Array(this.frameSamples);
         this.outOffset = 0;
         this.sumSquares = 0;
@@ -143,9 +143,11 @@ export class MicrophonePcmRecorder {
         },
       });
 
-      workletNode.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; level: number }>) => {
+      workletNode.port.onmessage = (
+        event: MessageEvent<{ pcm: ArrayBuffer; level: number; rms: number }>
+      ) => {
         if (!this.active) return;
-        callbacks.onPcmFrame(event.data.pcm, event.data.level);
+        callbacks.onPcmFrame(event.data.pcm, event.data.level, event.data.rms);
       };
 
       source.connect(workletNode);
@@ -179,7 +181,7 @@ export class MicrophonePcmRecorder {
         if (outOffset >= UPLINK_FRAME_SAMPLES) {
           const rms = Math.sqrt(sumSquares / UPLINK_FRAME_SAMPLES);
           const level = Math.min(1, rms * 4.5);
-          callbacks.onPcmFrame(outBuffer.buffer, level);
+          callbacks.onPcmFrame(outBuffer.buffer, level, rms);
           outBuffer = new Int16Array(UPLINK_FRAME_SAMPLES);
           outOffset = 0;
           sumSquares = 0;

@@ -44,6 +44,7 @@ interface UiCopy {
   speaking: string;
   error: string;
   recordingHint: string;
+  waitingVoiceHint: string;
   limitReachedHint: string;
   clearTitle: string;
   muteTitle: string;
@@ -64,7 +65,8 @@ const UI_COPY: Record<BotId, UiCopy> = {
     listening: "Đang nghe bạn nói...",
     speaking: "Đang trả lời...",
     error: "Mất kết nối",
-    recordingHint: "Đang nghe — nói xong sẽ tự gửi (nhấn micro để dừng)",
+    recordingHint: "Đang gửi giọng nói — nói xong sẽ tự ngắt",
+    waitingVoiceHint: "Đang chờ giọng nói... (lọc nhiễu nền đang bật)",
     limitReachedHint: "Đã đạt giới hạn ký tự — vui lòng dùng Voice để gửi văn bản dài",
     clearTitle: "Làm mới cuộc trò chuyện",
     muteTitle: "Tắt âm thanh",
@@ -87,7 +89,8 @@ const UI_COPY: Record<BotId, UiCopy> = {
     listening: "Listening...",
     speaking: "Replying...",
     error: "Disconnected",
-    recordingHint: "Listening — auto-sends when you pause (tap mic to stop)",
+    recordingHint: "Sending voice — auto-sends when you pause",
+    waitingVoiceHint: "Waiting for voice... (noise gate active)",
     limitReachedHint: "Character limit reached — please use Voice for longer messages",
     clearTitle: "New conversation",
     muteTitle: "Mute audio",
@@ -561,15 +564,33 @@ export function SimChat({ bots }: SimChatProps) {
         {/* Sticky Bottom Input Composer */}
         <footer className="shrink-0 border-t border-amber-200/70 bg-white px-3 py-3 sm:px-4">
           {chat.isRecording ? (
-            <div className="mb-2 flex items-center justify-between gap-3 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-                <span>{copy.recordingHint}</span>
+            <div
+              className={`mb-2 flex items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
+                chat.isSpeechActive
+                  ? "bg-rose-50 text-rose-700 ring-rose-200"
+                  : "bg-amber-50 text-amber-900 ring-amber-200"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className={`h-2 w-2 shrink-0 animate-pulse rounded-full ${
+                    chat.isSpeechActive ? "bg-rose-500" : "bg-amber-500"
+                  }`}
+                />
+                <span className="truncate">
+                  {chat.isSpeechActive ? copy.recordingHint : copy.waitingVoiceHint}
+                </span>
               </div>
-              <div className="h-2 w-20 overflow-hidden rounded-full bg-rose-200">
+              <div
+                className={`h-2 w-20 shrink-0 overflow-hidden rounded-full ${
+                  chat.isSpeechActive ? "bg-rose-200" : "bg-amber-200"
+                }`}
+              >
                 <div
-                  className="h-full rounded-full bg-rose-500 transition-[width] duration-75"
-                  style={{ width: `${Math.max(10, Math.round(chat.micLevel * 100))}%` }}
+                  className={`h-full rounded-full transition-[width] duration-75 ${
+                    chat.isSpeechActive ? "bg-rose-500" : "bg-amber-500"
+                  }`}
+                  style={{ width: `${Math.max(8, Math.round(chat.micLevel * 100))}%` }}
                 />
               </div>
             </div>
