@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { MusicPlayer } from "@/components/music-player";
 import { MusicSearchPanel } from "@/components/music-search-panel";
+import { PwaInstallButton } from "@/components/pwa-install-button";
 import { FlagIcon, MascotSvg } from "@/components/svg-icons";
 import { useXiaozhiChat } from "@/hooks/use-xiaozhi-chat";
 import { getEmotionMeta } from "@/lib/emotions";
@@ -275,6 +276,13 @@ export function SimChat({ bots }: SimChatProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get("bot");
+    if (param === "vi" || param === "en") {
+      setSelectedBotId(param);
+    }
+  }, []);
+
+  useEffect(() => {
     setInputText((prev) => (prev.length > maxTextLength ? prev.slice(0, maxTextLength) : prev));
   }, [maxTextLength, selectedBotId]);
 
@@ -327,7 +335,7 @@ export function SimChat({ bots }: SimChatProps) {
     <div className="flex min-h-[100dvh] w-full items-center justify-center bg-gradient-to-b from-amber-100/70 via-amber-50/40 to-white sm:p-4">
       <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#fffdf7] sm:h-[min(860px,calc(100dvh-2rem))] sm:max-w-xl sm:rounded-3xl sm:border sm:border-amber-200/80 sm:shadow-2xl sm:shadow-amber-900/10">
         {/* Cheerful SimSimi-style Header */}
-        <header className="flex shrink-0 items-center justify-between gap-2 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300 px-4 py-3 text-slate-900 shadow-xs">
+        <header className="flex shrink-0 items-center justify-between gap-2 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 text-slate-900 shadow-xs">
           <div className="flex min-w-0 items-center gap-3">
             <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
               {chat.deviceState === "listening" || chat.deviceState === "speaking" ? (
@@ -416,6 +424,8 @@ export function SimChat({ bots }: SimChatProps) {
                 <Volume2 className="h-4 w-4" />
               )}
             </button>
+
+            <PwaInstallButton botId={selectedBotId} />
 
             <button
               type="button"
@@ -562,7 +572,7 @@ export function SimChat({ bots }: SimChatProps) {
         ) : null}
 
         {/* Sticky Bottom Input Composer */}
-        <footer className="shrink-0 border-t border-amber-200/70 bg-white px-3 py-3 sm:px-4">
+        <footer className="shrink-0 border-t border-amber-200/70 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
           {chat.isRecording ? (
             <div
               className={`mb-2 flex items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import { PwaRegistrar } from "@/components/pwa-registrar";
 import { loadSeoConfig } from "@/server/seo-store";
 import "./globals.css";
 
@@ -17,6 +18,7 @@ export const viewport: Viewport = {
   themeColor: "#fbbf24",
   width: "device-width",
   initialScale: 1,
+  viewportFit: "cover",
 };
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -41,6 +43,25 @@ export async function generateMetadata(): Promise<Metadata> {
     description: seo.description,
     keywords: seo.keywords,
     applicationName: seo.siteName,
+    manifest: "/manifest.webmanifest",
+    icons: {
+      icon: [
+        { url: "/icon.svg", type: "image/svg+xml" },
+        { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+        { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      ],
+      apple: [
+        { url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+      ],
+    },
+    appleWebApp: {
+      capable: true,
+      statusBarStyle: "default",
+      title: seo.siteName,
+    },
+    formatDetection: {
+      telephone: false,
+    },
     alternates: {
       canonical: "/",
       languages: {
@@ -97,6 +118,7 @@ export default function RootLayout({
   return (
     <html lang="vi" className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <body className="min-h-screen font-sans text-slate-900 antialiased selection:bg-amber-300/60 selection:text-slate-950">
+        <PwaRegistrar />
         {children}
       </body>
     </html>

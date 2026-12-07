@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#fbbf24" />
+  <title>Ngoại tuyến — Sumi Chat</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: linear-gradient(180deg, #fef3c7 0%, #fffdf7 55%, #ffffff 100%);
+      color: #0f172a;
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      border-radius: 28px;
+      background: #ffffff;
+      border: 1.5px solid #fde68a;
+      box-shadow: 0 20px 45px rgba(120, 53, 15, 0.12);
+      padding: 32px 24px;
+      text-align: center;
+    }
+    .icon-wrap {
+      width: 84px;
+      height: 84px;
+      margin: 0 auto 18px;
+      border-radius: 24px;
+      background: linear-gradient(145deg, #fde047, #f59e0b);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 10px 24px rgba(245, 158, 11, 0.28);
+    }
+    h1 {
+      font-size: 20px;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+    p {
+      font-size: 14px;
+      line-height: 1.55;
+      color: #475569;
+      margin-bottom: 22px;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      border: none;
+      border-radius: 999px;
+      padding: 12px 20px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+      background: linear-gradient(90deg, #fbbf24, #facc15);
+      cursor: pointer;
+      box-shadow: 0 6px 16px rgba(245, 158, 11, 0.28);
+    }
+    button:active { transform: scale(0.98); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon-wrap">
+      <svg viewBox="0 0 64 64" width="60" height="60" aria-hidden="true">
+        <path d="M30 10C28 4 34 3 34 9C37 5 41 8 36 12" fill="#fde047" stroke="#ca8a04" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="32" cy="34" r="22" fill="#fde047" stroke="#ca8a04" stroke-width="2.2"/>
+        <ellipse cx="17" cy="37" rx="4" ry="2.4" fill="#fda4af" opacity="0.65"/>
+        <ellipse cx="47" cy="37" rx="4" ry="2.4" fill="#fda4af" opacity="0.65"/>
+        <circle cx="23.5" cy="31" r="3.2" fill="#1e293b"/>
+        <circle cx="40.5" cy="31" r="3.2" fill="#1e293b"/>
+        <path d="M27 42Q32 38 37 42" fill="none" stroke="#1e293b" stroke-width="2.8" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <h1>Không có kết nối mạng</h1>
+    <p>Sumi cần Internet để trò chuyện giọng nói và phát nhạc. Kiểm tra lại Wi-Fi hoặc dữ liệu di động rồi thử lại nhé.</p>
+    <button type="button" onclick="window.location.reload()">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+        <path d="M21 3v5h-5"/>
+      </svg>
+      Thử kết nối lại
+    </button>
+  </main>
+</body>
+</html>
