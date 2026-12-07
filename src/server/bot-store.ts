@@ -57,6 +57,7 @@ function createDefaultBot(id: BotId): BotConfig {
     wsToken: "",
     protocolVersion: 1,
     maxTextLength: DEFAULT_MAX_TEXT_LENGTH,
+    musicApiUrl: "",
     activated: false,
     updatedAt: Date.now(),
   };
@@ -96,6 +97,7 @@ function normalizeBot(id: BotId, raw: unknown): BotConfig {
     wsToken: str(r.wsToken, ""),
     protocolVersion: pv,
     maxTextLength,
+    musicApiUrl: str(r.musicApiUrl, ""),
     activated: Boolean(r.activated),
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : base.updatedAt,
   };
@@ -145,6 +147,13 @@ export function validateBotUpdate(update: BotUpdate): string | null {
   }
   if (update.wsUrl !== undefined && update.wsUrl.trim() && !isValidWsUrl(update.wsUrl)) {
     return "WebSocket URL phải bắt đầu bằng ws:// hoặc wss://";
+  }
+  if (
+    update.musicApiUrl !== undefined &&
+    update.musicApiUrl.trim() &&
+    !isValidHttpUrl(update.musicApiUrl)
+  ) {
+    return "Music Server URL phải bắt đầu bằng http:// hoặc https://";
   }
   if (update.displayName !== undefined && update.displayName.length > 60) {
     return "Tên hiển thị tối đa 60 ký tự";

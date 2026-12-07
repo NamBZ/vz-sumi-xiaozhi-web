@@ -1,5 +1,8 @@
+import type { MusicControlAction, MusicTrack } from "./xiaozhi-types";
+
 /**
- * Device-side MCP JSON-RPC 2.0 handler ported from main/mcp_server.cc & docs/mcp-protocol.md.
+ * Device-side MCP JSON-RPC 2.0 handler ported from main/mcp_server.cc & docs/mcp-protocol.md,
+ * extended with ESP32 XiaoZhi music tools (self.music.play_song / search_songs / control).
  * Supports both legacy (2024-11-05) and modern (2026-07-28) XiaoZhi MCP revisions.
  */
 
@@ -15,6 +18,10 @@ export interface WebMcpContext {
   firmwareVersion: string;
   getVolume: () => number;
   setVolume: (volume: number) => void;
+  getCurrentTrack: () => MusicTrack | null;
+  playSong: (songName: string, artistName?: string) => Promise<MusicTrack | null>;
+  searchSongs: (query: string) => Promise<MusicTrack[]>;
+  controlMusic: (action: MusicControlAction) => void;
 }
 
 interface JsonRpcRequest {
@@ -28,7 +35,7 @@ const WEB_TOOLS = [
   {
     name: "self.get_device_status",
     description:
-      "Provides the real-time information of the web client device, including speaker volume and network status.",
+      "Provides real-time information of the web client device, including speaker volume, network status, and currently loaded music track.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -48,6 +55,56 @@ const WEB_TOOLS = [
         },
       },
       required: ["volume"],
+    },
+  },
+  {
+    name: "self.music.play_song",
+    description:
+      "Search and play a song on this device's music player. Use this whenever the user asks to listen to music or play a specific song or artist.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        song_name: {
+          type: "string",
+          description: "The song title or keywords to search and play.",
+        },
+        artist_name: {
+          type: "string",
+          description: "Optional artist or singer name to refine the search.",
+        },
+      },
+      required: ["song_name"],
+    },
+  },
+  {
+    name: "self.music.search_songs",
+    description:
+      "Search for songs and display matching results on the user's screen without immediately playing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Song title, artist name, or keywords to search.",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "self.music.control",
+    description:
+      "Control music playback on the device: pause, resume, or stop the currently playing song.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["pause", "resume", "stop"],
+          description: "Playback control action: pause, resume, or stop.",
+        },
+      },
+      required: ["action"],
     },
   },
 ];
@@ -113,10 +170,10 @@ function makeError(
  * Processes an incoming `payload` from a XiaoZhi `{ type: "mcp", payload }` message.
  * Returns the JSON-RPC response payload object to send back, or null for notifications.
  */
-export function handleMcpRequest(
+export async function handleMcpRequest(
   rawPayload: unknown,
   ctx: WebMcpContext
-): Record<string, unknown> | null {
+): Promise<Record<string, unknown> | null> {
   if (!rawPayload || typeof rawPayload !== "object") {
     return makeError(undefined, -32600, "Invalid Request");
   }
@@ -130,7 +187,6 @@ export function handleMcpRequest(
     );
   }
 
-  // Notifications carry no id and receive no reply.
   if (req.id === undefined) {
     return null;
   }
@@ -216,8 +272,12 @@ export function handleMcpRequest(
     }
 
     if (toolName === "self.get_device_status") {
+      const track = ctx.getCurrentTrack();
       const statusJson = JSON.stringify({
         audio_speaker: { volume: ctx.getVolume() },
+        music: track
+          ? { title: track.title, artist: track.artist, source: track.source }
+          : null,
         network: { type: "wifi", ssid: "WebBrowser", signal: "strong" },
         system: { reset_reason: "power-on", platform: "xiaozhi-web" },
       });
@@ -235,6 +295,85 @@ export function handleMcpRequest(
       ctx.setVolume(Math.round(vol));
       return makeResult(id, modern, ctx, {
         content: [{ type: "text", text: "true" }],
+        isError: false,
+      });
+    }
+
+    if (toolName === "self.music.play_song") {
+      const songName = typeof args.song_name === "string" ? args.song_name.trim() : "";
+      const artistName =
+        typeof args.artist_name === "string" ? args.artist_name.trim() : undefined;
+      if (!songName) {
+        return makeError(id, -32602, "Missing required argument: song_name");
+      }
+
+      const track = await ctx.playSong(songName, artistName || undefined);
+      if (!track) {
+        return makeResult(id, modern, ctx, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                success: false,
+                message: `No playable song found for "${songName}"`,
+              }),
+            },
+          ],
+          isError: true,
+        });
+      }
+
+      return makeResult(id, modern, ctx, {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              success: true,
+              status: "playing",
+              title: track.title,
+              artist: track.artist,
+              is_preview: Boolean(track.isPreview),
+              source: track.source,
+            }),
+          },
+        ],
+        isError: false,
+      });
+    }
+
+    if (toolName === "self.music.search_songs") {
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      if (!query) {
+        return makeError(id, -32602, "Missing required argument: query");
+      }
+
+      const tracks = await ctx.searchSongs(query);
+      return makeResult(id, modern, ctx, {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              query,
+              count: tracks.length,
+              songs: tracks.slice(0, 5).map((t) => ({
+                title: t.title,
+                artist: t.artist,
+              })),
+            }),
+          },
+        ],
+        isError: false,
+      });
+    }
+
+    if (toolName === "self.music.control") {
+      const action = args.action;
+      if (action !== "pause" && action !== "resume" && action !== "stop") {
+        return makeError(id, -32602, "action must be one of: pause, resume, stop");
+      }
+      ctx.controlMusic(action);
+      return makeResult(id, modern, ctx, {
+        content: [{ type: "text", text: JSON.stringify({ success: true, action }) }],
         isError: false,
       });
     }

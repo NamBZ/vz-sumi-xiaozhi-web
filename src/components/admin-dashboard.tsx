@@ -133,6 +133,7 @@ export function AdminDashboard({ initialBots }: AdminDashboardProps) {
           wsToken: target.wsToken,
           protocolVersion: target.protocolVersion,
           maxTextLength: target.maxTextLength,
+          musicApiUrl: target.musicApiUrl,
         }),
       });
       const data = (await res.json()) as { bot?: BotConfig; error?: string };
@@ -914,6 +915,33 @@ export function AdminDashboard({ initialBots }: AdminDashboardProps) {
                 <option value={2}>v2 (Timestamp header)</option>
                 <option value={3}>v3 (Compact header)</option>
               </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Music Server URL (ESP32 compatible · tùy chọn)
+              </label>
+              <input
+                type="url"
+                value={bot.musicApiUrl}
+                onChange={(e) =>
+                  updateLocalBot(activeTab, { musicApiUrl: e.target.value })
+                }
+                placeholder="Để trống để dùng Apple iTunes mặc định, hoặc nhập http://127.0.0.1:2233"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 font-mono text-xs text-slate-900 outline-none focus:border-amber-400 focus:bg-white"
+              />
+              {bot.musicApiUrl && !isValidHttpUrl(bot.musicApiUrl) ? (
+                <p className="mt-1 text-[11px] text-rose-600">
+                  Music Server URL phải bắt đầu bằng http:// hoặc https://.
+                </p>
+              ) : (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Tương thích API <code className="font-mono">/stream_pcm?song=...&amp;url=true</code>{" "}
+                  của xiaozhi-esp32 music server (hỗ trợ phát full bài &amp; lời LRC). Trên{" "}
+                  <span className="font-medium text-slate-700">xiaozhi.me</span> nên thêm vào
+                  Role Prompt: <code className="font-mono">Khi yêu cầu nghe nhạc, dùng MCP tool self.music.play_song</code>.
+                </p>
+              )}
             </div>
 
             <div className="sm:col-span-2">

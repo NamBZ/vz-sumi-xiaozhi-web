@@ -6,6 +6,9 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Music,
+  Pause,
+  Play,
   RotateCcw,
   Send,
   Square,
@@ -13,6 +16,8 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { MusicPlayer } from "@/components/music-player";
+import { MusicSearchPanel } from "@/components/music-search-panel";
 import { FlagIcon, MascotSvg } from "@/components/svg-icons";
 import { useXiaozhiChat } from "@/hooks/use-xiaozhi-chat";
 import { getEmotionMeta } from "@/lib/emotions";
@@ -20,6 +25,7 @@ import {
   DEFAULT_MAX_TEXT_LENGTH,
   type BotId,
   type ChatMessage,
+  type MusicTrack,
   type PublicBotInfo,
 } from "@/lib/xiaozhi-types";
 
@@ -42,6 +48,7 @@ interface UiCopy {
   clearTitle: string;
   muteTitle: string;
   unmuteTitle: string;
+  musicTitle: string;
   stopLabel: string;
   suggestions: string[];
 }
@@ -62,6 +69,7 @@ const UI_COPY: Record<BotId, UiCopy> = {
     clearTitle: "Làm mới cuộc trò chuyện",
     muteTitle: "Tắt âm thanh",
     unmuteTitle: "Bật âm thanh",
+    musicTitle: "Tìm & phát nhạc",
     stopLabel: "Dừng",
     suggestions: [
       "Chào bạn nha!",
@@ -84,6 +92,7 @@ const UI_COPY: Record<BotId, UiCopy> = {
     clearTitle: "New conversation",
     muteTitle: "Mute audio",
     unmuteTitle: "Unmute audio",
+    musicTitle: "Search & play music",
     stopLabel: "Stop",
     suggestions: [
       "Hey there!",
@@ -104,10 +113,16 @@ const ChatBubble = memo(function ChatBubble({
   message,
   emotionKey,
   botId,
+  activeTrackId,
+  isMusicPlaying,
+  onPlayTrack,
 }: {
   message: ChatMessage;
   emotionKey: string;
   botId: BotId;
+  activeTrackId?: string;
+  isMusicPlaying: boolean;
+  onPlayTrack: (track: MusicTrack) => void;
 }) {
   if (message.role === "system") {
     return (
@@ -119,13 +134,59 @@ const ChatBubble = memo(function ChatBubble({
     );
   }
 
+  if (message.source === "music" && message.track) {
+    const track = message.track;
+    const isCurrent = track.id === activeTrackId && isMusicPlaying;
+    return (
+      <div className="flex w-full min-w-0 items-end gap-2">
+        <div className="mb-4 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white shadow-xs ring-2 ring-amber-200">
+          <MascotSvg emotion="happy" className="h-7 w-7" />
+        </div>
+        <div className="flex min-w-0 max-w-[calc(100%-2.75rem)] flex-1 flex-col items-start gap-1 sm:max-w-[78%]">
+          <button
+            type="button"
+            onClick={() => onPlayTrack(track)}
+            className="flex w-full max-w-full min-w-0 items-center gap-3 overflow-hidden rounded-2xl rounded-tl-sm border border-amber-200 bg-gradient-to-r from-amber-100/90 to-yellow-50 px-3 py-2.5 text-left shadow-xs transition hover:border-amber-300"
+          >
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-amber-200">
+              {track.coverUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={track.coverUrl}
+                  alt={track.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <Music className="h-5 w-5 text-amber-800" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <p className="truncate text-sm font-bold text-slate-900">{track.title}</p>
+              <p className="truncate text-xs text-slate-600">{track.artist}</p>
+            </div>
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-xs">
+              {isCurrent ? (
+                <Pause className="h-4 w-4 fill-current" />
+              ) : (
+                <Play className="h-4 w-4 translate-x-0.5 fill-current" />
+              )}
+            </span>
+          </button>
+          <span className="px-1 text-[10px] text-slate-400">
+            {formatTime(message.timestamp, botId)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   const isUser = message.role === "user";
 
   if (isUser) {
     return (
-      <div className="flex justify-end">
-        <div className="flex max-w-[80%] flex-col items-end gap-1 sm:max-w-[75%]">
-          <div className="rounded-2xl rounded-tr-sm bg-sky-500 px-4 py-2.5 text-[15px] leading-relaxed text-white shadow-xs">
+      <div className="flex min-w-0 justify-end">
+        <div className="flex min-w-0 max-w-[80%] flex-col items-end gap-1 sm:max-w-[75%]">
+          <div className="max-w-full rounded-2xl rounded-tr-sm bg-sky-500 px-4 py-2.5 text-[15px] leading-relaxed text-white shadow-xs">
             <p className="whitespace-pre-wrap break-words">{message.content}</p>
           </div>
           <span className="flex items-center gap-1 px-1 text-[10px] text-slate-400">
@@ -138,12 +199,12 @@ const ChatBubble = memo(function ChatBubble({
   }
 
   return (
-    <div className="flex items-end gap-2">
+    <div className="flex min-w-0 items-end gap-2">
       <div className="mb-4 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white shadow-xs ring-2 ring-amber-200">
         <MascotSvg emotion={emotionKey} className="h-7 w-7" />
       </div>
-      <div className="flex max-w-[80%] flex-col items-start gap-1 sm:max-w-[75%]">
-        <div className="rounded-2xl rounded-tl-sm bg-amber-100/95 px-4 py-2.5 text-[15px] leading-relaxed text-slate-900 shadow-xs ring-1 ring-amber-200/70">
+      <div className="flex min-w-0 max-w-[80%] flex-col items-start gap-1 sm:max-w-[75%]">
+        <div className="max-w-full rounded-2xl rounded-tl-sm bg-amber-100/95 px-4 py-2.5 text-[15px] leading-relaxed text-slate-900 shadow-xs ring-1 ring-amber-200/70">
           <p className="whitespace-pre-wrap break-words">{message.content}</p>
           {message.streaming ? (
             <span className="mt-1.5 inline-flex items-center gap-1">
@@ -169,6 +230,13 @@ export function SimChat({ bots }: SimChatProps) {
 
   const [selectedBotId, setSelectedBotId] = useState<BotId>(defaultBotId);
   const [inputText, setInputText] = useState("");
+  const [showMusicSearch, setShowMusicSearch] = useState(false);
+  const [musicSearchSeed, setMusicSearchSeed] = useState<{
+    query: string;
+    tracks: MusicTrack[];
+  }>({ query: "", tracks: [] });
+  const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
+  const [musicPlaying, setMusicPlaying] = useState(false);
 
   const activeBot = useMemo(
     () => bots.find((b) => b.id === selectedBotId) ?? bots[0],
@@ -178,7 +246,26 @@ export function SimChat({ bots }: SimChatProps) {
   const copy = UI_COPY[selectedBotId];
   const maxTextLength = activeBot?.maxTextLength ?? DEFAULT_MAX_TEXT_LENGTH;
   const atLimit = inputText.length >= maxTextLength;
-  const chat = useXiaozhiChat(selectedBotId, Boolean(activeBot?.available), "auto");
+  const chat = useXiaozhiChat(selectedBotId, Boolean(activeBot?.available), "auto", {
+    onMusicPlay: (track) => {
+      setCurrentTrack(track);
+      setMusicPlaying(true);
+    },
+    onMusicResults: (query, tracks) => {
+      setMusicSearchSeed({ query, tracks });
+      setShowMusicSearch(true);
+    },
+    onMusicControl: (action) => {
+      if (action === "pause") {
+        setMusicPlaying(false);
+      } else if (action === "resume") {
+        setMusicPlaying(true);
+      } else if (action === "stop") {
+        setMusicPlaying(false);
+        setCurrentTrack(null);
+      }
+    },
+  });
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -299,6 +386,22 @@ export function SimChat({ bots }: SimChatProps) {
 
             <button
               type="button"
+              onClick={() => setShowMusicSearch((v) => !v)}
+              title={copy.musicTitle}
+              className={`relative flex h-8 w-8 items-center justify-center rounded-full transition ${
+                showMusicSearch
+                  ? "bg-slate-900 text-amber-300"
+                  : "bg-white/60 text-slate-800 hover:bg-white"
+              }`}
+            >
+              <Music className="h-4 w-4" />
+              {musicPlaying ? (
+                <span className="absolute top-0.5 right-0.5 h-2 w-2 animate-pulse rounded-full bg-emerald-500 ring-1 ring-white" />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
               onClick={chat.toggleMute}
               title={chat.muted ? copy.unmuteTitle : copy.muteTitle}
               className="flex h-8 w-8 items-center justify-center rounded-full bg-white/60 text-slate-800 transition hover:bg-white"
@@ -321,6 +424,26 @@ export function SimChat({ bots }: SimChatProps) {
           </div>
         </header>
 
+        {/* Music Search Drawer */}
+        {showMusicSearch ? (
+          <MusicSearchPanel
+            botId={selectedBotId}
+            initialQuery={musicSearchSeed.query}
+            initialTracks={musicSearchSeed.tracks}
+            activeTrackId={currentTrack?.id}
+            isPlaying={musicPlaying}
+            onSelectTrack={(track) => {
+              if (chat.isRecording) {
+                chat.stopVoiceListening();
+              }
+              setCurrentTrack(track);
+              setMusicPlaying(true);
+            }}
+            onTogglePlay={() => setMusicPlaying((p) => !p)}
+            onClose={() => setShowMusicSearch(false)}
+          />
+        ) : null}
+
         {/* Error Notice */}
         {chat.errorBanner ? (
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-700">
@@ -339,7 +462,7 @@ export function SimChat({ bots }: SimChatProps) {
         ) : null}
 
         {/* Chat Stream */}
-        <main className="flex-1 overflow-y-auto px-4 py-4">
+        <main className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
           <div className="flex flex-col gap-3">
             {/* Bot Greeting Bubble (SimSimi style) */}
             {activeBot?.greeting ? (
@@ -383,6 +506,19 @@ export function SimChat({ bots }: SimChatProps) {
                 message={msg}
                 emotionKey={emotionMeta.key}
                 botId={selectedBotId}
+                activeTrackId={currentTrack?.id}
+                isMusicPlaying={musicPlaying}
+                onPlayTrack={(track) => {
+                  if (currentTrack?.id === track.id) {
+                    setMusicPlaying((p) => !p);
+                  } else {
+                    if (chat.isRecording) {
+                      chat.stopVoiceListening();
+                    }
+                    setCurrentTrack(track);
+                    setMusicPlaying(true);
+                  }
+                }}
               />
             ))}
 
@@ -397,6 +533,24 @@ export function SimChat({ bots }: SimChatProps) {
             <div ref={listEndRef} />
           </div>
         </main>
+
+        {/* Mini Music Player Bar */}
+        {currentTrack ? (
+          <MusicPlayer
+            track={currentTrack}
+            isPlaying={musicPlaying}
+            muted={chat.muted}
+            volume={chat.volume}
+            ducked={chat.deviceState === "speaking"}
+            pausedForMic={chat.isRecording}
+            botId={selectedBotId}
+            onPlayingChange={setMusicPlaying}
+            onClose={() => {
+              setMusicPlaying(false);
+              setCurrentTrack(null);
+            }}
+          />
+        ) : null}
 
         {/* Sticky Bottom Input Composer */}
         <footer className="shrink-0 border-t border-amber-200/70 bg-white px-3 py-3 sm:px-4">

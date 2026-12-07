@@ -16,6 +16,7 @@ const STRING_FIELDS = [
   "language",
   "wsUrl",
   "wsToken",
+  "musicApiUrl",
 ] as const;
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {

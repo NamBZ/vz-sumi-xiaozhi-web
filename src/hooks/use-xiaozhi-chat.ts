@@ -10,7 +10,15 @@ import type {
   ClientToBridgeMessage,
   DeviceState,
   ListeningMode,
+  MusicControlAction,
+  MusicTrack,
 } from "@/lib/xiaozhi-types";
+
+export interface XiaozhiMusicCallbacks {
+  onMusicPlay?: (track: MusicTrack) => void;
+  onMusicResults?: (query: string, tracks: MusicTrack[]) => void;
+  onMusicControl?: (action: MusicControlAction) => void;
+}
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected";
 
@@ -32,7 +40,8 @@ function joinSentence(prev: string, next: string): string {
 export function useXiaozhiChat(
   botId: BotId,
   available: boolean,
-  listeningMode: ListeningMode
+  listeningMode: ListeningMode,
+  musicCallbacks?: XiaozhiMusicCallbacks
 ) {
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("disconnected");
@@ -51,6 +60,8 @@ export function useXiaozhiChat(
   availableRef.current = available;
   const listeningModeRef = useRef(listeningMode);
   listeningModeRef.current = listeningMode;
+  const musicCallbacksRef = useRef(musicCallbacks);
+  musicCallbacksRef.current = musicCallbacks;
 
   const wsRef = useRef<WebSocket | null>(null);
   const playerRef = useRef<StreamingPcmPlayer | null>(null);
@@ -501,6 +512,29 @@ export function useXiaozhiChat(
             volumeRef.current = msg.volume;
             setVolumeState(msg.volume);
             getPlayer().setVolume(msg.volume);
+            break;
+          case "mcp_music_play":
+            // Stop auto-reopening the mic after TTS finishes so music plays uninterrupted (matches ESP32).
+            autoContinueVoiceRef.current = false;
+            clearResumeTimer();
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: makeId("music"),
+                role: "assistant",
+                content: `${msg.track.title} — ${msg.track.artist}`,
+                source: "music",
+                track: msg.track,
+                timestamp: Date.now(),
+              },
+            ]);
+            musicCallbacksRef.current?.onMusicPlay?.(msg.track);
+            break;
+          case "mcp_music_results":
+            musicCallbacksRef.current?.onMusicResults?.(msg.query, msg.tracks);
+            break;
+          case "mcp_music_control":
+            musicCallbacksRef.current?.onMusicControl?.(msg.action);
             break;
         }
       };

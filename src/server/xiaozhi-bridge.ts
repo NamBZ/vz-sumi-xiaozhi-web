@@ -6,6 +6,7 @@ import {
   encodeBinaryAudioFrame,
 } from "../lib/ws-binary-framing";
 import { isBotAvailable, loadBot } from "./bot-store";
+import { searchMusic } from "./music-service";
 import {
   DEFAULT_MAX_TEXT_LENGTH,
   OPUS_FRAME_DURATION_MS,
@@ -15,6 +16,7 @@ import {
   type BridgeConnectPayload,
   type BridgeToClientMessage,
   type ClientToBridgeMessage,
+  type MusicTrack,
   type ProtocolVersion,
 } from "../lib/xiaozhi-types";
 
@@ -58,6 +60,7 @@ export class XiaozhiBridgeSession {
   private ready = false;
   private volume = 80;
   private muted = false;
+  private currentTrack: MusicTrack | null = null;
   private listenStartMs = 0;
 
   private opusEncoder: OpusScript | null = null;
@@ -147,6 +150,9 @@ export class XiaozhiBridgeSession {
             boardName: bot.boardName,
             firmwareVersion: bot.firmwareVersion,
             maxTextLength: bot.maxTextLength,
+            botId: bot.id,
+            musicApiUrl: bot.musicApiUrl,
+            language: bot.language,
             volume: msg.volume,
             muted: msg.muted,
           }
@@ -455,7 +461,8 @@ export class XiaozhiBridgeSession {
 
     if (type === "mcp") {
       this.logProtocol("in", "mcp request", msg);
-      const mcpResponse = handleMcpRequest(msg.payload, {
+      const activeWs = this.upstreamWs;
+      void handleMcpRequest(msg.payload, {
         boardName: this.config?.boardName || "xiaozhi-web",
         firmwareVersion: this.config?.firmwareVersion || "2.6.0",
         getVolume: () => this.volume,
@@ -463,17 +470,54 @@ export class XiaozhiBridgeSession {
           this.volume = nextVol;
           this.sendToClient({ type: "mcp_volume_changed", volume: nextVol });
         },
+        getCurrentTrack: () => this.currentTrack,
+        playSong: async (songName, artistName) => {
+          const tracks = await searchMusic({
+            botId: this.config?.botId || "vi",
+            query: songName,
+            artist: artistName,
+            language: this.config?.language,
+            musicApiUrl: this.config?.musicApiUrl,
+            limit: 1,
+          });
+          const track = tracks[0] ?? null;
+          if (track && this.upstreamWs === activeWs) {
+            this.currentTrack = track;
+            this.sendToClient({ type: "mcp_music_play", track });
+          }
+          return track;
+        },
+        searchSongs: async (query) => {
+          const tracks = await searchMusic({
+            botId: this.config?.botId || "vi",
+            query,
+            language: this.config?.language,
+            musicApiUrl: this.config?.musicApiUrl,
+            limit: 6,
+          });
+          if (this.upstreamWs === activeWs) {
+            this.sendToClient({ type: "mcp_music_results", query, tracks });
+          }
+          return tracks;
+        },
+        controlMusic: (action) => {
+          if (action === "stop") {
+            this.currentTrack = null;
+          }
+          this.sendToClient({ type: "mcp_music_control", action });
+        },
+      }).then((mcpResponse) => {
+        if (mcpResponse && this.upstreamWs === activeWs) {
+          this.sendUpstreamJson(
+            {
+              session_id: this.sessionId,
+              type: "mcp",
+              payload: mcpResponse,
+            },
+            "mcp response"
+          );
+        }
       });
-      if (mcpResponse) {
-        this.sendUpstreamJson(
-          {
-            session_id: this.sessionId,
-            type: "mcp",
-            payload: mcpResponse,
-          },
-          "mcp response"
-        );
-      }
       return;
     }
 

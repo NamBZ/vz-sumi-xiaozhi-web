@@ -72,12 +72,33 @@ export interface OtaActivateResult {
   raw?: unknown;
 }
 
+export interface LyricLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  audioUrl: string;
+  durationSec?: number;
+  isPreview?: boolean;
+  source: "custom" | "itunes";
+  lyrics?: LyricLine[];
+}
+
+export type MusicControlAction = "pause" | "resume" | "stop";
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
   emotion?: string;
-  source?: "text" | "voice" | "alert";
+  source?: "text" | "voice" | "alert" | "music";
+  track?: MusicTrack;
   timestamp: number;
   streaming?: boolean;
 }
@@ -99,6 +120,9 @@ export interface BridgeConnectPayload {
   boardName: string;
   firmwareVersion: string;
   maxTextLength: number;
+  botId: BotId;
+  musicApiUrl: string;
+  language: string;
   volume?: number;
   muted?: boolean;
 }
@@ -126,6 +150,7 @@ export interface BotConfig {
   wsToken: string;
   protocolVersion: ProtocolVersion;
   maxTextLength: number;
+  musicApiUrl: string;
   activated: boolean;
   updatedAt: number;
 }
@@ -162,6 +187,9 @@ export type BridgeToClientMessage =
   | { type: "bridge_error"; message: string; detail?: string }
   | { type: "xiaozhi_json"; payload: Record<string, unknown> }
   | { type: "mcp_volume_changed"; volume: number }
+  | { type: "mcp_music_play"; track: MusicTrack }
+  | { type: "mcp_music_results"; query: string; tracks: MusicTrack[] }
+  | { type: "mcp_music_control"; action: MusicControlAction }
   | {
       type: "protocol_log";
       direction: "in" | "out" | "sys";
