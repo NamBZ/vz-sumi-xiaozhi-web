@@ -54,7 +54,7 @@ export function middleware(request: NextRequest) {
   return new NextResponse("Authentication required", {
     status: 401,
     headers: {
-      "WWW-Authenticate": 'Basic realm="XiaoZhi Admin", charset="UTF-8"',
+      "WWW-Authenticate": 'Basic realm="Sumi Admin", charset="UTF-8"',
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
     },

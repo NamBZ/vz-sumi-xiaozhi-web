@@ -31,15 +31,15 @@ const STORE_FILE = path.join(DATA_DIR, "bots.json");
 
 const BOT_DEFAULTS: Record<BotId, Pick<BotConfig, "displayName" | "language" | "greeting" | "boardName">> = {
   vi: {
-    displayName: "Tiểu Trí",
+    displayName: "Sumi",
     language: "vi-VN",
-    greeting: "Xin chào! Mình là Tiểu Trí. Bạn muốn nói chuyện gì hôm nay?",
+    greeting: "Xin chào! Mình là Sumi. Bạn muốn nói chuyện gì hôm nay?",
     boardName: `${DEFAULT_BOARD_NAME}-vi`,
   },
   en: {
-    displayName: "XiaoZhi",
+    displayName: "Sumi",
     language: "en-US",
-    greeting: "Hi there! I'm XiaoZhi. What would you like to talk about?",
+    greeting: "Hi there! I'm Sumi. What would you like to talk about?",
     boardName: `${DEFAULT_BOARD_NAME}-en`,
   },
 };

@@ -34,6 +34,6 @@ export function getEmotionMeta(emotion?: string): EmotionMeta {
   const key = (emotion || "neutral").toLowerCase().trim();
   return {
     key: EMOTION_LABELS[key] ? key : "neutral",
-    label: EMOTION_LABELS[key] || "XiaoZhi",
+    label: EMOTION_LABELS[key] || "Sumi",
   };
 }

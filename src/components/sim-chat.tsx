@@ -347,7 +347,7 @@ export function SimChat({ bots }: SimChatProps) {
 
             <div className="min-w-0">
               <h1 className="truncate text-base font-extrabold tracking-tight text-slate-950">
-                {activeBot?.displayName || "XiaoZhi"}
+                {activeBot?.displayName || "Sumi"}
               </h1>
               <p className="truncate text-xs font-medium text-amber-950/75">
                 {statusText}
