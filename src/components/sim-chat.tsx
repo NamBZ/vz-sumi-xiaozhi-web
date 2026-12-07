@@ -1,0 +1,469 @@
+"use client";
+
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Loader2,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Send,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { FlagIcon, MascotSvg } from "@/components/svg-icons";
+import { useXiaozhiChat } from "@/hooks/use-xiaozhi-chat";
+import { getEmotionMeta } from "@/lib/emotions";
+import type { BotId, ChatMessage, PublicBotInfo } from "@/lib/xiaozhi-types";
+
+interface SimChatProps {
+  bots: PublicBotInfo[];
+}
+
+interface UiCopy {
+  shortLabel: string;
+  placeholder: string;
+  unconfigured: string;
+  online: string;
+  ready: string;
+  connecting: string;
+  listening: string;
+  speaking: string;
+  error: string;
+  recordingHint: string;
+  clearTitle: string;
+  muteTitle: string;
+  unmuteTitle: string;
+  stopLabel: string;
+  suggestions: string[];
+}
+
+const UI_COPY: Record<BotId, UiCopy> = {
+  vi: {
+    shortLabel: "VI",
+    placeholder: "Nhắn gì đó cho mình đi...",
+    unconfigured: "Bot Tiếng Việt chưa sẵn sàng. Quản trị viên cần cấu hình kết nối.",
+    online: "Đang hoạt động",
+    ready: "Sẵn sàng trò chuyện",
+    connecting: "Đang kết nối...",
+    listening: "Đang nghe bạn nói...",
+    speaking: "Đang trả lời...",
+    error: "Mất kết nối",
+    recordingHint: "Đang thu âm — nhấn lại micro để gửi",
+    clearTitle: "Làm mới cuộc trò chuyện",
+    muteTitle: "Tắt âm thanh",
+    unmuteTitle: "Bật âm thanh",
+    stopLabel: "Dừng",
+    suggestions: [
+      "Chào bạn nha!",
+      "Kể một câu chuyện cười đi",
+      "Hôm nay bạn thấy thế nào?",
+    ],
+  },
+  en: {
+    shortLabel: "EN",
+    placeholder: "Say something...",
+    unconfigured: "English bot is not configured yet. Please set it up.",
+    online: "Online",
+    ready: "Ready to chat",
+    connecting: "Connecting...",
+    listening: "Listening...",
+    speaking: "Replying...",
+    error: "Disconnected",
+    recordingHint: "Listening — tap mic again to send",
+    clearTitle: "New conversation",
+    muteTitle: "Mute audio",
+    unmuteTitle: "Unmute audio",
+    stopLabel: "Stop",
+    suggestions: [
+      "Hey! How are you today?",
+      "Tell me a quick joke!",
+      "What can we talk about?",
+    ],
+  },
+};
+
+function formatTime(ts: number, botId: BotId): string {
+  return new Date(ts).toLocaleTimeString(botId === "en" ? "en-US" : "vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const ChatBubble = memo(function ChatBubble({
+  message,
+  emotionKey,
+  botId,
+}: {
+  message: ChatMessage;
+  emotionKey: string;
+  botId: BotId;
+}) {
+  if (message.role === "system") {
+    return (
+      <div className="flex justify-center py-1">
+        <span className="rounded-full bg-amber-100/80 px-3 py-1 text-[11px] font-medium text-amber-900">
+          {message.content}
+        </span>
+      </div>
+    );
+  }
+
+  const isUser = message.role === "user";
+
+  if (isUser) {
+    return (
+      <div className="flex justify-end">
+        <div className="flex max-w-[80%] flex-col items-end gap-1 sm:max-w-[75%]">
+          <div className="rounded-2xl rounded-tr-sm bg-sky-500 px-4 py-2.5 text-[15px] leading-relaxed text-white shadow-xs">
+            <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          </div>
+          <span className="flex items-center gap-1 px-1 text-[10px] text-slate-400">
+            {message.source === "voice" ? <Mic className="h-2.5 w-2.5" /> : null}
+            {formatTime(message.timestamp, botId)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-end gap-2">
+      <div className="mb-4 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white shadow-xs ring-2 ring-amber-200">
+        <MascotSvg emotion={emotionKey} className="h-7 w-7" />
+      </div>
+      <div className="flex max-w-[80%] flex-col items-start gap-1 sm:max-w-[75%]">
+        <div className="rounded-2xl rounded-tl-sm bg-amber-100/95 px-4 py-2.5 text-[15px] leading-relaxed text-slate-900 shadow-xs ring-1 ring-amber-200/70">
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          {message.streaming ? (
+            <span className="mt-1.5 inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-500 [animation-delay:-0.2s]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-500 [animation-delay:-0.1s]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-500" />
+            </span>
+          ) : null}
+        </div>
+        <span className="px-1 text-[10px] text-slate-400">
+          {formatTime(message.timestamp, botId)}
+        </span>
+      </div>
+    </div>
+  );
+});
+
+export function SimChat({ bots }: SimChatProps) {
+  const defaultBotId = useMemo<BotId>(() => {
+    const firstAvailable = bots.find((b) => b.available);
+    return firstAvailable ? firstAvailable.id : bots[0]?.id ?? "vi";
+  }, [bots]);
+
+  const [selectedBotId, setSelectedBotId] = useState<BotId>(defaultBotId);
+  const [inputText, setInputText] = useState("");
+
+  const activeBot = useMemo(
+    () => bots.find((b) => b.id === selectedBotId) ?? bots[0],
+    [bots, selectedBotId]
+  );
+
+  const copy = UI_COPY[selectedBotId];
+  const chat = useXiaozhiChat(selectedBotId, Boolean(activeBot?.available), "manual");
+
+  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chat.messages, selectedBotId]);
+
+  const handleSend = async (textOverride?: string) => {
+    const text = (textOverride ?? inputText).trim();
+    if (!text || !activeBot?.available) return;
+    if (!textOverride) setInputText("");
+    await chat.sendTextMessage(text);
+    inputRef.current?.focus();
+  };
+
+  const handleMicClick = () => {
+    if (!activeBot?.available) return;
+    if (chat.isRecording || chat.deviceState === "listening") {
+      chat.stopVoiceListening();
+    } else {
+      void chat.startVoiceListening();
+    }
+  };
+
+  const emotionMeta = getEmotionMeta(chat.emotion);
+
+  const statusText = !activeBot?.available
+    ? copy.error
+    : chat.deviceState === "listening"
+    ? copy.listening
+    : chat.deviceState === "speaking"
+    ? copy.speaking
+    : chat.connectionStatus === "connecting"
+    ? copy.connecting
+    : chat.connectionStatus === "connected"
+    ? copy.online
+    : copy.ready;
+
+  const statusDotClass = !activeBot?.available
+    ? "bg-slate-400"
+    : chat.deviceState === "listening"
+    ? "bg-rose-500 animate-pulse"
+    : chat.deviceState === "speaking"
+    ? "bg-sky-500 animate-pulse"
+    : chat.connectionStatus === "connecting"
+    ? "bg-amber-600 animate-pulse"
+    : "bg-emerald-500";
+
+  return (
+    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-gradient-to-b from-amber-100/70 via-amber-50/40 to-white sm:p-4">
+      <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#fffdf7] sm:h-[min(860px,calc(100dvh-2rem))] sm:max-w-xl sm:rounded-3xl sm:border sm:border-amber-200/80 sm:shadow-2xl sm:shadow-amber-900/10">
+        {/* Cheerful SimSimi-style Header */}
+        <header className="flex shrink-0 items-center justify-between gap-2 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300 px-4 py-3 text-slate-900 shadow-xs">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
+              {chat.deviceState === "listening" || chat.deviceState === "speaking" ? (
+                <span
+                  className={`animate-pulse-ring absolute inset-0 rounded-full border-2 ${
+                    chat.deviceState === "listening" ? "border-rose-500" : "border-white"
+                  }`}
+                />
+              ) : null}
+              <div
+                className="relative flex h-11 w-11 items-center justify-center rounded-full bg-white shadow-sm ring-2 ring-amber-200"
+                title={emotionMeta.label}
+              >
+                <MascotSvg emotion={emotionMeta.key} className="h-9 w-9" />
+              </div>
+              <span
+                className={`absolute right-0 bottom-0 h-3 w-3 rounded-full ring-2 ring-amber-300 ${statusDotClass}`}
+              />
+            </div>
+
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-extrabold tracking-tight text-slate-950">
+                {activeBot?.displayName || "XiaoZhi"}
+              </h1>
+              <p className="truncate text-xs font-medium text-amber-950/75">
+                {statusText}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/* 2-Bot Language Switcher (VI / EN) */}
+            <div
+              className="inline-flex rounded-full bg-amber-950/10 p-0.5 backdrop-blur-xs"
+              role="tablist"
+              aria-label="Chọn ngôn ngữ bot"
+            >
+              {bots.map((b) => {
+                const isSelected = b.id === selectedBotId;
+                const itemCopy = UI_COPY[b.id];
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setSelectedBotId(b.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                      isSelected
+                        ? "bg-white text-slate-950 shadow-xs"
+                        : "text-amber-950/75 hover:text-slate-950"
+                    }`}
+                  >
+                    <FlagIcon botId={b.id} className="h-3 w-4" />
+                    <span>{itemCopy.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={chat.toggleMute}
+              title={chat.muted ? copy.unmuteTitle : copy.muteTitle}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/60 text-slate-800 transition hover:bg-white"
+            >
+              {chat.muted ? (
+                <VolumeX className="h-4 w-4 text-rose-600" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={chat.clearMessages}
+              title={copy.clearTitle}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/60 text-slate-800 transition hover:bg-white"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Error Notice */}
+        {chat.errorBanner ? (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-700">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{chat.errorBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={chat.dismissError}
+              className="rounded-full p-0.5 hover:bg-rose-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+
+        {/* Chat Stream */}
+        <main className="flex-1 overflow-y-auto px-4 py-4">
+          <div className="flex flex-col gap-3">
+            {/* Bot Greeting Bubble (SimSimi style) */}
+            {activeBot?.greeting ? (
+              <div className="flex items-end gap-2">
+                <div className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white shadow-xs ring-2 ring-amber-200">
+                  <MascotSvg emotion="happy" className="h-7 w-7" />
+                </div>
+                <div className="max-w-[82%] rounded-2xl rounded-tl-sm bg-amber-100/95 px-4 py-2.5 text-[15px] leading-relaxed text-slate-900 shadow-xs ring-1 ring-amber-200/70">
+                  {activeBot.greeting}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Unconfigured Bot Notice */}
+            {!activeBot?.available ? (
+              <div className="mx-auto my-4 max-w-sm rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-center text-xs font-medium text-amber-900">
+                {copy.unconfigured}
+              </div>
+            ) : null}
+
+            {/* Quick Suggestion Chips (only before first message) */}
+            {activeBot?.available && chat.messages.length === 0 ? (
+              <div className="ml-10 flex flex-wrap gap-1.5 pt-1">
+                {copy.suggestions.map((text) => (
+                  <button
+                    key={text}
+                    type="button"
+                    onClick={() => void handleSend(text)}
+                    className="rounded-full border border-amber-300/80 bg-white px-3 py-1.5 text-xs font-medium text-amber-950 shadow-2xs transition hover:border-amber-400 hover:bg-amber-50"
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Conversation Messages */}
+            {chat.messages.map((msg) => (
+              <ChatBubble
+                key={msg.id}
+                message={msg}
+                emotionKey={emotionMeta.key}
+                botId={selectedBotId}
+              />
+            ))}
+
+            {/* Connecting Indicator */}
+            {chat.connectionStatus === "connecting" ? (
+              <div className="flex items-center gap-2 pl-10 text-xs text-slate-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500" />
+                <span>{copy.connecting}</span>
+              </div>
+            ) : null}
+
+            <div ref={listEndRef} />
+          </div>
+        </main>
+
+        {/* Sticky Bottom Input Composer */}
+        <footer className="shrink-0 border-t border-amber-200/70 bg-white px-3 py-3 sm:px-4">
+          {chat.isRecording ? (
+            <div className="mb-2 flex items-center justify-between gap-3 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+                <span>{copy.recordingHint}</span>
+              </div>
+              <div className="h-2 w-20 overflow-hidden rounded-full bg-rose-200">
+                <div
+                  className="h-full rounded-full bg-rose-500 transition-[width] duration-75"
+                  style={{ width: `${Math.max(10, Math.round(chat.micLevel * 100))}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
+            }}
+            className="flex items-center gap-2"
+          >
+            {/* Mic Button */}
+            <button
+              type="button"
+              disabled={!activeBot?.available}
+              onClick={handleMicClick}
+              title={chat.isRecording ? copy.stopLabel : "Voice"}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                chat.isRecording
+                  ? "bg-rose-500 text-white shadow-md shadow-rose-500/30 hover:bg-rose-600"
+                  : "bg-amber-100 text-amber-900 hover:bg-amber-200"
+              }`}
+            >
+              {chat.isRecording ? (
+                <MicOff className="h-5 w-5" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+            </button>
+
+            {/* Abort / Stop Button while Speaking */}
+            {chat.deviceState === "speaking" ? (
+              <button
+                type="button"
+                onClick={chat.abort}
+                title={copy.stopLabel}
+                className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-rose-100 px-3 text-xs font-bold text-rose-700 transition hover:bg-rose-200"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span>{copy.stopLabel}</span>
+              </button>
+            ) : null}
+
+            {/* Text Input */}
+            <input
+              ref={inputRef}
+              type="text"
+              value={inputText}
+              disabled={!activeBot?.available}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder={copy.placeholder}
+              autoComplete="off"
+              className="h-11 min-w-0 flex-1 rounded-full border border-slate-200 bg-slate-50 px-4 text-[15px] text-slate-900 placeholder-slate-400 outline-none transition focus:border-amber-400 focus:bg-white focus:ring-2 focus:ring-amber-300/40 disabled:cursor-not-allowed disabled:opacity-60"
+            />
+
+            {/* Send Button */}
+            <button
+              type="submit"
+              disabled={!activeBot?.available || !inputText.trim()}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-sm shadow-amber-400/30 transition hover:bg-amber-300 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              aria-label="Send"
+            >
+              <Send className="h-4.5 w-4.5" />
+            </button>
+          </form>
+        </footer>
+      </div>
+    </div>
+  );
+}
