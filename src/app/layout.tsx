@@ -28,7 +28,7 @@ export async function generateMetadata(): Promise<Metadata> {
     metadataBase = undefined;
   }
 
-  const ogImage = seo.ogImageUrl || "/opengraph-image";
+  const ogImage = seo.ogImageUrl || "/og-thumbnail.png";
   const ogTitle = seo.ogTitle || seo.title;
   const ogDescription = seo.ogDescription || seo.description;
 
@@ -62,6 +62,7 @@ export async function generateMetadata(): Promise<Metadata> {
           width: 1200,
           height: 630,
           alt: ogTitle,
+          type: "image/png",
         },
       ],
     },

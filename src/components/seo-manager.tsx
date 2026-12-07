@@ -7,11 +7,9 @@ import {
   ExternalLink,
   Globe,
   Loader2,
-  Plus,
   Save,
   Search,
   Share2,
-  Trash2,
 } from "lucide-react";
 import type { SeoConfig } from "@/server/seo-store";
 
@@ -53,10 +51,6 @@ export function SeoManager({ initialSeo }: SeoManagerProps) {
           ogDescription: seo.ogDescription,
           ogImageUrl: seo.ogImageUrl,
           googleSiteVerification: seo.googleSiteVerification,
-          showSeoSection: seo.showSeoSection,
-          introHeading: seo.introHeading,
-          introText: seo.introText,
-          faqs: seo.faqs,
         }),
       });
       const data = (await res.json()) as { seo?: SeoConfig; error?: string };
@@ -97,17 +91,17 @@ export function SeoManager({ initialSeo }: SeoManagerProps) {
       ok: isProdUrl,
     },
     {
-      label: `JSON-LD FAQPage (${seo.faqs.length} câu hỏi)`,
-      ok: seo.faqs.length >= 1,
+      label: `Từ khóa SEO (${seo.keywords.length} từ khóa)`,
+      ok: seo.keywords.length >= 3,
     },
     {
-      label: "Ảnh OpenGraph 1200×630 & robots.txt chặn /admin",
+      label: "Ảnh OpenGraph 1200×630, JSON-LD WebApplication & robots.txt chặn /admin",
       ok: true,
     },
   ];
   const passedCount = checks.filter((c) => c.ok).length;
   const previewDomain = seo.siteUrl.replace(/^https?:\/\//, "") || "localhost:3000";
-  const ogPreviewSrc = seo.ogImageUrl || `/opengraph-image?v=${ogCacheBust}`;
+  const ogPreviewSrc = seo.ogImageUrl || `/og-thumbnail.png?v=${ogCacheBust}`;
 
   return (
     <div className="flex flex-col gap-6">
@@ -136,7 +130,7 @@ export function SeoManager({ initialSeo }: SeoManagerProps) {
               Kiểm tra nhanh SEO ({passedCount}/{checks.length} tiêu chí đạt)
             </h2>
             <p className="text-xs text-slate-500">
-              Tự động sinh thẻ meta, JSON-LD (WebApplication + FAQPage), sitemap, robots và ảnh OG.
+              Tự động sinh thẻ meta, JSON-LD WebApplication, sitemap, robots và ảnh OG.
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -144,7 +138,7 @@ export function SeoManager({ initialSeo }: SeoManagerProps) {
               { href: "/robots.txt", label: "robots.txt" },
               { href: "/sitemap.xml", label: "sitemap.xml" },
               { href: "/manifest.webmanifest", label: "manifest" },
-              { href: "/opengraph-image", label: "OG Image" },
+              { href: "/og-thumbnail.png", label: "OG Thumbnail" },
             ].map((item) => (
               <a
                 key={item.href}
@@ -348,13 +342,13 @@ export function SeoManager({ initialSeo }: SeoManagerProps) {
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              OG Image URL (tùy chọn · bỏ trống để dùng ảnh tự sinh)
+              OG Image URL (tùy chọn · bỏ trống để dùng /og-thumbnail.png)
             </label>
             <input
-              type="url"
+              type="text"
               value={seo.ogImageUrl}
               onChange={(e) => patchSeo({ ogImageUrl: e.target.value })}
-              placeholder="Để trống để dùng /opengraph-image động"
+              placeholder="Để trống để dùng /og-thumbnail.png (1200×630)"
               className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 font-mono text-xs text-slate-900 outline-none focus:border-amber-400 focus:bg-white"
             />
           </div>
@@ -382,117 +376,6 @@ export function SeoManager({ initialSeo }: SeoManagerProps) {
               placeholder="Giá trị content của thẻ meta google-site-verification"
               className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 font-mono text-xs text-slate-900 outline-none focus:border-amber-400 focus:bg-white"
             />
-          </div>
-        </div>
-      </section>
-
-      {/* Below-the-fold Intro & FAQPage Schema */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              Khối nội dung Giới thiệu &amp; FAQ Schema (cuối trang /)
-            </h2>
-            <p className="text-xs text-slate-500">
-              Nằm dưới vùng chat 100vh để không làm rối giao diện chat nhưng vẫn cấp đủ ngữ nghĩa &amp; FAQPage JSON-LD cho Google.
-            </p>
-          </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={seo.showSeoSection}
-              onChange={(e) => patchSeo({ showSeoSection: e.target.checked })}
-              className="h-4 w-4 rounded accent-amber-500"
-            />
-            Hiển thị dưới khung chat
-          </label>
-        </div>
-
-        <div className="space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Tiêu đề H2 giới thiệu
-            </label>
-            <input
-              type="text"
-              value={seo.introHeading}
-              onChange={(e) => patchSeo({ introHeading: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-amber-400 focus:bg-white"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Đoạn giới thiệu
-            </label>
-            <textarea
-              rows={3}
-              value={seo.introText}
-              onChange={(e) => patchSeo({ introText: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-amber-400 focus:bg-white"
-            />
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">
-                Danh sách FAQ (tự xuất JSON-LD FAQPage)
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  patchSeo({
-                    faqs: [...seo.faqs, { question: "", answer: "" }],
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-amber-300 hover:bg-amber-50"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Thêm câu hỏi
-              </button>
-            </div>
-
-            {seo.faqs.map((faq, idx) => (
-              <div
-                key={idx}
-                className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
-              >
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={faq.question}
-                    onChange={(e) => {
-                      const next = [...seo.faqs];
-                      next[idx] = { ...next[idx], question: e.target.value };
-                      patchSeo({ faqs: next });
-                    }}
-                    placeholder="Câu hỏi..."
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none focus:border-amber-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patchSeo({ faqs: seo.faqs.filter((_, i) => i !== idx) })
-                    }
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    title="Xóa FAQ"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-                <textarea
-                  rows={2}
-                  value={faq.answer}
-                  onChange={(e) => {
-                    const next = [...seo.faqs];
-                    next[idx] = { ...next[idx], answer: e.target.value };
-                    patchSeo({ faqs: next });
-                  }}
-                  placeholder="Câu trả lời..."
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-amber-400"
-                />
-              </div>
-            ))}
           </div>
         </div>
       </section>

@@ -92,6 +92,16 @@ function cleanUrl(raw: unknown, fallback: string): string {
   return fallback;
 }
 
+function cleanImageUrl(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed.slice(0, 300);
+  }
+  return cleanUrl(trimmed, "");
+}
+
 function normalizeSeo(raw: unknown): SeoConfig {
   const base = createDefaultSeoConfig();
   if (!raw || typeof raw !== "object") return base;
@@ -124,10 +134,7 @@ function normalizeSeo(raw: unknown): SeoConfig {
     : base.faqs;
 
   const siteUrl = cleanUrl(r.siteUrl, base.siteUrl) || base.siteUrl;
-  const ogImageUrl =
-    typeof r.ogImageUrl === "string" && r.ogImageUrl.trim()
-      ? cleanUrl(r.ogImageUrl, "")
-      : "";
+  const ogImageUrl = cleanImageUrl(r.ogImageUrl);
 
   return {
     siteUrl,
