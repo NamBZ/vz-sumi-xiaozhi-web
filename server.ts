@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import next from "next";
 import { WebSocketServer } from "ws";
+import { startHealthMonitorScheduler } from "./src/server/health-monitor";
 import { XiaozhiBridgeSession } from "./src/server/xiaozhi-bridge";
 
 const dev = !process.argv.includes("--prod") && process.env.NODE_ENV !== "production";
@@ -40,5 +41,6 @@ app.prepare().then(() => {
       `> XiaoZhi Web ready on http://${hostname}:${port} (${dev ? "dev" : "prod"})`
     );
     console.log(`> WebSocket bridge mounted at ws://${hostname}:${port}/ws/xiaozhi`);
+    startHealthMonitorScheduler();
   });
 });

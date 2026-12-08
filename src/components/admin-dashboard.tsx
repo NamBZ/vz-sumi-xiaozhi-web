@@ -19,6 +19,7 @@ import {
   Radio,
   RefreshCw,
   Save,
+  Send,
   Server,
   ShieldCheck,
   SlidersHorizontal,
@@ -27,7 +28,9 @@ import {
 } from "lucide-react";
 import { SeoManager } from "@/components/seo-manager";
 import { FlagIcon, MascotSvg } from "@/components/svg-icons";
+import { TelegramManager } from "@/components/telegram-manager";
 import type { SeoConfig } from "@/server/seo-store";
+import type { HealthMonitorState, TelegramConfig } from "@/server/telegram-store";
 import {
   generateClientUuid,
   generateMacAddress,
@@ -51,6 +54,8 @@ import {
 interface AdminDashboardProps {
   initialBots: Record<BotId, BotConfig>;
   initialSeo: SeoConfig;
+  initialTelegram: TelegramConfig;
+  initialHealth: HealthMonitorState;
 }
 
 const BOT_META: Record<BotId, { title: string; subtitle: string }> = {
@@ -82,8 +87,14 @@ function getWsHostPreview(wsUrl: string): string {
   }
 }
 
-export function AdminDashboard({ initialBots, initialSeo }: AdminDashboardProps) {
-  const [section, setSection] = useState<"bots" | "seo">("bots");
+export function AdminDashboard({
+  initialBots,
+  initialSeo,
+  initialTelegram,
+  initialHealth,
+}: AdminDashboardProps) {
+  const [section, setSection] = useState<"bots" | "telegram" | "seo">("bots");
+  const [healthState, setHealthState] = useState<HealthMonitorState>(initialHealth);
   const [activeTab, setActiveTab] = useState<BotId>("vi");
   const [bots, setBots] = useState<Record<BotId, BotConfig>>(initialBots);
   const [selectedConnByBot, setSelectedConnByBot] = useState<Partial<Record<BotId, string>>>(() => ({
@@ -557,6 +568,7 @@ export function AdminDashboard({ initialBots, initialSeo }: AdminDashboardProps)
   };
 
   const activeReadyCount = countReadyConnections(bot);
+  const healthFailedCount = Object.values(healthState.results).filter((r) => !r.ok).length;
   const activationCode = otaResult?.activation?.code;
   const mqttOnly = Boolean(otaResult?.ok && otaResult.mqtt && !otaResult.websocket?.url);
 
@@ -601,6 +613,23 @@ export function AdminDashboard({ initialBots, initialSeo }: AdminDashboardProps)
               </button>
               <button
                 type="button"
+                onClick={() => setSection("telegram")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  section === "telegram"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Send className="h-3.5 w-3.5 text-sky-600" />
+                Telegram
+                {healthFailedCount > 0 ? (
+                  <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                    {healthFailedCount}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
                 onClick={() => setSection("seo")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   section === "seo"
@@ -627,6 +656,12 @@ export function AdminDashboard({ initialBots, initialSeo }: AdminDashboardProps)
       <main className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
         {section === "seo" ? (
           <SeoManager initialSeo={initialSeo} />
+        ) : section === "telegram" ? (
+          <TelegramManager
+            initialTelegram={initialTelegram}
+            initialHealth={healthState}
+            onHealthUpdated={setHealthState}
+          />
         ) : (
           <>
             {/* 2-Language Selector Cards */}

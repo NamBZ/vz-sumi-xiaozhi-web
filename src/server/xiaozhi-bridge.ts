@@ -5,6 +5,7 @@ import {
   decodeBinaryAudioFrame,
   encodeBinaryAudioFrame,
 } from "../lib/ws-binary-framing";
+import { markConnectionActive, unmarkConnectionActive } from "./active-connections";
 import { loadBot, resolveBotConnection } from "./bot-store";
 import { searchMusic } from "./music-service";
 import {
@@ -62,6 +63,7 @@ export class XiaozhiBridgeSession {
   private muted = false;
   private currentTrack: MusicTrack | null = null;
   private listenStartMs = 0;
+  private activeConnId: string | null = null;
 
   private opusEncoder: OpusScript | null = null;
   private opusDecoder: OpusScript | null = null;
@@ -562,10 +564,20 @@ export class XiaozhiBridgeSession {
     // Codecs are created lazily: decoder only when unmuted, encoder only when mic audio arrives.
 
     this.ready = true;
+    const connId = this.config?.connectionId || "";
+    if (connId) {
+      if (this.activeConnId && this.activeConnId !== connId) {
+        unmarkConnectionActive(this.activeConnId);
+      }
+      if (this.activeConnId !== connId) {
+        markConnectionActive(connId);
+        this.activeConnId = connId;
+      }
+    }
     this.sendToClient({
       type: "bridge_ready",
       sessionId: this.sessionId,
-      connectionId: this.config?.connectionId || "",
+      connectionId: connId,
       serverSampleRate: this.serverSampleRate,
       serverFrameDuration: this.serverFrameDuration,
     });
@@ -641,6 +653,10 @@ export class XiaozhiBridgeSession {
     if (this.helloTimer) {
       clearTimeout(this.helloTimer);
       this.helloTimer = null;
+    }
+    if (this.activeConnId) {
+      unmarkConnectionActive(this.activeConnId);
+      this.activeConnId = null;
     }
     this.upstreamWs = null;
     this.ready = false;
