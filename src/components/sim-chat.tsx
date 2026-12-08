@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Loader2,
@@ -242,6 +242,7 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
   }>({ query: "", tracks: [] });
   const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
   const [musicPlaying, setMusicPlaying] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   const activeBot = useMemo(
     () => bots.find((b) => b.id === selectedBotId) ?? bots[0],
@@ -279,8 +280,17 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
     initialConnectionIds
   );
 
-  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const chatMainRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const baseViewportHeightRef = useRef(0);
+  const wasKeyboardOpenRef = useRef(false);
+
+  const scrollChatToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = chatMainRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
 
   useEffect(() => {
     const param = new URLSearchParams(window.location.search).get("bot");
@@ -289,20 +299,150 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
     }
   }, []);
 
+  // Keep mobile chat locked to the exact visual viewport so there is no gap below the
+  // composer and the header never scrolls off-screen when the virtual keyboard opens.
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    const vv = window.visualViewport;
+    let rafId: number | null = null;
+    let focusTimers: ReturnType<typeof setTimeout>[] = [];
+
+    const clearFocusTimers = () => {
+      for (const t of focusTimers) clearTimeout(t);
+      focusTimers = [];
+    };
+
+    const resetBodyLock = () => {
+      document.documentElement.style.overflow = "";
+      document.body.style.overflow = "";
+      document.documentElement.style.overscrollBehaviorY = "";
+      document.body.style.overscrollBehaviorY = "";
+    };
+
+    const syncViewport = () => {
+      rafId = null;
+      const isMobile = window.innerWidth < 640;
+
+      if (!isMobile) {
+        shell.style.top = "";
+        shell.style.height = "";
+        resetBodyLock();
+        if (wasKeyboardOpenRef.current) {
+          wasKeyboardOpenRef.current = false;
+          setKeyboardOpen(false);
+        }
+        return;
+      }
+
+      document.documentElement.style.overflow = "hidden";
+      document.body.style.overflow = "hidden";
+      document.documentElement.style.overscrollBehaviorY = "none";
+      document.body.style.overscrollBehaviorY = "none";
+
+      const visibleHeight = Math.round(vv ? vv.height : window.innerHeight);
+      const offsetTop = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
+      const activeTag = document.activeElement?.tagName;
+      const isInputFocused = activeTag === "INPUT" || activeTag === "TEXTAREA";
+
+      if (!isInputFocused && visibleHeight > baseViewportHeightRef.current) {
+        baseViewportHeightRef.current = visibleHeight;
+      } else if (baseViewportHeightRef.current === 0) {
+        baseViewportHeightRef.current = Math.max(window.innerHeight, visibleHeight);
+      }
+
+      const layoutDiff = window.innerHeight - visibleHeight;
+      const baselineDiff = baseViewportHeightRef.current - visibleHeight;
+      const nextKeyboardOpen =
+        layoutDiff > 120 || (isInputFocused && baselineDiff > 120);
+
+      shell.style.top = `${offsetTop}px`;
+      shell.style.height = `${visibleHeight}px`;
+
+      if (nextKeyboardOpen !== wasKeyboardOpenRef.current) {
+        wasKeyboardOpenRef.current = nextKeyboardOpen;
+        setKeyboardOpen(nextKeyboardOpen);
+        if (nextKeyboardOpen) {
+          requestAnimationFrame(() => scrollChatToBottom("auto"));
+        } else if (window.scrollY !== 0) {
+          window.scrollTo(0, 0);
+        }
+      }
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(syncViewport);
+    };
+
+    const handleOrientationChange = () => {
+      baseViewportHeightRef.current = 0;
+      clearFocusTimers();
+      scheduleSync();
+      focusTimers.push(setTimeout(scheduleSync, 200));
+    };
+
+    const handleFocusIn = () => {
+      clearFocusTimers();
+      scheduleSync();
+      focusTimers.push(setTimeout(scheduleSync, 80));
+      focusTimers.push(setTimeout(scheduleSync, 280));
+    };
+
+    const handleFocusOut = () => {
+      clearFocusTimers();
+      scheduleSync();
+      focusTimers.push(
+        setTimeout(() => {
+          if (window.innerWidth < 640 && window.scrollY !== 0) {
+            window.scrollTo(0, 0);
+          }
+          scheduleSync();
+        }, 120)
+      );
+      focusTimers.push(setTimeout(scheduleSync, 320));
+    };
+
+    syncViewport();
+    vv?.addEventListener("resize", scheduleSync);
+    vv?.addEventListener("scroll", scheduleSync);
+    window.addEventListener("resize", scheduleSync);
+    window.addEventListener("orientationchange", handleOrientationChange);
+    window.addEventListener("focusin", handleFocusIn);
+    window.addEventListener("focusout", handleFocusOut);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      clearFocusTimers();
+      vv?.removeEventListener("resize", scheduleSync);
+      vv?.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("orientationchange", handleOrientationChange);
+      window.removeEventListener("focusin", handleFocusIn);
+      window.removeEventListener("focusout", handleFocusOut);
+      shell.style.top = "";
+      shell.style.height = "";
+      resetBodyLock();
+    };
+  }, [scrollChatToBottom]);
+
   useEffect(() => {
     setInputText((prev) => (prev.length > maxTextLength ? prev.slice(0, maxTextLength) : prev));
   }, [maxTextLength, selectedBotId]);
 
   useEffect(() => {
-    listEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat.messages, selectedBotId]);
+    scrollChatToBottom("smooth");
+  }, [chat.messages, selectedBotId, scrollChatToBottom]);
 
   const handleSend = async (textOverride?: string) => {
     const text = (textOverride ?? inputText).trim().slice(0, maxTextLength);
     if (!text || !activeBot?.available) return;
     if (!textOverride) setInputText("");
     await chat.sendTextMessage(text);
-    inputRef.current?.focus();
+    if (!textOverride) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
   };
 
   const handleMicClick = () => {
@@ -339,8 +479,11 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
     : "bg-emerald-500";
 
   return (
-    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-gradient-to-b from-amber-100/70 via-amber-50/40 to-white sm:p-4">
-      <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#fffdf7] sm:h-[min(860px,calc(100dvh-2rem))] sm:max-w-xl sm:rounded-3xl sm:border sm:border-amber-200/80 sm:shadow-2xl sm:shadow-amber-900/10">
+    <div
+      ref={shellRef}
+      className="fixed inset-x-0 top-0 flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-amber-100/70 via-amber-50/40 to-white sm:static sm:inset-auto sm:h-auto sm:min-h-[100dvh] sm:overflow-visible sm:p-4"
+    >
+      <div className="flex h-full w-full flex-col overflow-hidden bg-[#fffdf7] sm:h-[min(860px,calc(100dvh-2rem))] sm:max-w-xl sm:rounded-3xl sm:border sm:border-amber-200/80 sm:shadow-2xl sm:shadow-amber-900/10">
         {/* Cheerful SimSimi-style Header */}
         <header className="flex shrink-0 items-center justify-between gap-2 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 text-slate-900 shadow-xs">
           <div className="flex min-w-0 items-center gap-3">
@@ -483,7 +626,10 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
         ) : null}
 
         {/* Chat Stream */}
-        <main className="flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
+        <main
+          ref={chatMainRef}
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 py-4"
+        >
           <div className="flex flex-col gap-3">
             {/* Bot Greeting Bubble (SimSimi style) */}
             {activeBot?.greeting ? (
@@ -550,8 +696,6 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
                 <span>{copy.connecting}</span>
               </div>
             ) : null}
-
-            <div ref={listEndRef} />
           </div>
         </main>
 
@@ -579,7 +723,11 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
         ) : null}
 
         {/* Sticky Bottom Input Composer */}
-        <footer className="shrink-0 border-t border-amber-200/70 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
+        <footer
+          className={`shrink-0 border-t border-amber-200/70 bg-white px-3 pt-2.5 sm:px-4 sm:pt-3 ${
+            keyboardOpen ? "pb-2.5" : "pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          }`}
+        >
           {chat.isRecording ? (
             <div
               className={`mb-2 flex items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
@@ -669,7 +817,7 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
                 onChange={(e) => setInputText(e.target.value.slice(0, maxTextLength))}
                 placeholder={copy.placeholder}
                 autoComplete="off"
-                className={`h-11 w-full rounded-full border bg-slate-50 pr-14 pl-4 text-[15px] text-slate-900 placeholder-slate-400 outline-none transition focus:bg-white focus:ring-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+                className={`h-11 w-full rounded-full border bg-slate-50 pr-14 pl-4 text-base text-slate-900 placeholder-slate-400 outline-none transition focus:bg-white focus:ring-2 disabled:cursor-not-allowed disabled:opacity-60 sm:text-[15px] ${
                   atLimit
                     ? "border-amber-400 focus:border-amber-500 focus:ring-amber-300/40"
                     : "border-slate-200 focus:border-amber-400 focus:ring-amber-300/40"

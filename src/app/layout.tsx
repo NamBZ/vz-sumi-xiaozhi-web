@@ -19,6 +19,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  interactiveWidget: "resizes-content",
 };
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -122,7 +123,7 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <body
-        className="min-h-screen font-sans text-slate-900 antialiased selection:bg-amber-300/60 selection:text-slate-950"
+        className="min-h-dvh font-sans text-slate-900 antialiased selection:bg-amber-300/60 selection:text-slate-950"
         suppressHydrationWarning
       >
         <PwaRegistrar />
