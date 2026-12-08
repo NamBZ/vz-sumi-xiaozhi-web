@@ -50,7 +50,12 @@ export default function HomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: buildJsonLd(seo) }}
       />
-      <SimChat bots={publicBots} initialConnectionIds={initialConnectionIds} />
+      <SimChat
+        bots={publicBots}
+        initialConnectionIds={initialConnectionIds}
+        siteName={seo.siteName}
+        siteUrl={seo.siteUrl}
+      />
     </>
   );
 }

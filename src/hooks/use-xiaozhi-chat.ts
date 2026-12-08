@@ -54,6 +54,7 @@ export function useXiaozhiChat(
   const [volume, setVolumeState] = useState(80);
   const [muted, setMutedState] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [activeListeningMode, setActiveListeningMode] = useState<ListeningMode | null>(null);
   const [isSpeechActive, setIsSpeechActive] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
 
@@ -93,6 +94,8 @@ export function useXiaozhiChat(
   const mutedRef = useRef(false);
   const activeAssistantMsgIdRef = useRef<string | null>(null);
   const lastTypedTextRef = useRef<{ text: string; at: number } | null>(null);
+  const activeListeningModeRef = useRef<ListeningMode | null>(null);
+  const voiceSessionTokenRef = useRef(0);
   const autoContinueVoiceRef = useRef(false);
   const ttsStopReceivedRef = useRef(false);
   const resumeListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -143,6 +146,8 @@ export function useXiaozhiChat(
       vadGateRef.current.reset();
       const hadStartedOnServer = serverListeningStartedRef.current;
       serverListeningStartedRef.current = false;
+      activeListeningModeRef.current = null;
+      setActiveListeningMode(null);
       setIsRecording(false);
       setIsSpeechActive(false);
       setMicLevel(0);
@@ -154,15 +159,18 @@ export function useXiaozhiChat(
   );
 
   const startMicInternal = useCallback(
-    async (mode: ListeningMode) => {
+    async (mode: ListeningMode, sessionToken?: number) => {
       if (!recorderRef.current) {
         recorderRef.current = new MicrophonePcmRecorder();
       }
       if (recorderRef.current.isRecording()) return;
 
+      const isManualPtt = mode === "manual";
       vadGateRef.current.reset();
       serverListeningStartedRef.current = false;
-      setIsSpeechActive(false);
+      activeListeningModeRef.current = mode;
+      setActiveListeningMode(mode);
+      setIsSpeechActive(isManualPtt);
       setDeviceStateSynced("listening");
 
       try {
@@ -175,9 +183,27 @@ export function useXiaozhiChat(
             }
 
             if (deviceStateRef.current !== "listening") return;
+            const ws = wsRef.current;
+
+            if (isManualPtt) {
+              // Push-to-Talk bypasses VAD speech gate so noisy environments never clip audio.
+              if (!serverListeningStartedRef.current) {
+                serverListeningStartedRef.current = sendBridgeCommand({
+                  type: "start_listening",
+                  mode: "manual",
+                });
+              }
+              if (
+                serverListeningStartedRef.current &&
+                ws &&
+                ws.readyState === WebSocket.OPEN
+              ) {
+                ws.send(pcmBuffer);
+              }
+              return;
+            }
 
             const gate = vadGateRef.current.processFrame(pcmBuffer, rms);
-            const ws = wsRef.current;
 
             if (gate.speechStarted) {
               serverListeningStartedRef.current = sendBridgeCommand({
@@ -205,6 +231,20 @@ export function useXiaozhiChat(
           },
           onError: (msg) => setErrorBanner(msg),
         });
+
+        // If user released Push-to-Talk before mic/WS finished initializing, stop immediately.
+        if (sessionToken !== undefined && sessionToken !== voiceSessionTokenRef.current) {
+          stopMicInternal(false);
+          setDeviceStateSynced("idle");
+          return;
+        }
+
+        if (isManualPtt && !serverListeningStartedRef.current) {
+          serverListeningStartedRef.current = sendBridgeCommand({
+            type: "start_listening",
+            mode: "manual",
+          });
+        }
         setIsRecording(true);
       } catch (err) {
         setErrorBanner(
@@ -271,7 +311,7 @@ export function useXiaozhiChat(
 
         // In auto mode, stop capturing as soon as server VAD finalizes the utterance.
         if (
-          listeningModeRef.current === "auto" &&
+          activeListeningModeRef.current === "auto" &&
           recorderRef.current?.isRecording()
         ) {
           stopMicInternal(false);
@@ -712,49 +752,59 @@ export function useXiaozhiChat(
     ]
   );
 
-  const startVoiceListening = useCallback(async () => {
-    const mode = listeningModeRef.current;
-    setErrorBanner(null);
-    clearResumeTimer();
-    ttsStopReceivedRef.current = false;
-    if (!mutedRef.current) {
-      await getPlayer().ensureUnlocked();
-    }
-
-    if (connectionStatusRef.current !== "connected") {
-      try {
-        await connect();
-      } catch {
-        return;
+  const startVoiceListening = useCallback(
+    async (modeOverride?: ListeningMode) => {
+      const mode = modeOverride ?? listeningModeRef.current;
+      const token = ++voiceSessionTokenRef.current;
+      setErrorBanner(null);
+      clearResumeTimer();
+      ttsStopReceivedRef.current = false;
+      if (!mutedRef.current) {
+        await getPlayer().ensureUnlocked();
       }
-    }
+      if (token !== voiceSessionTokenRef.current) return;
 
-    if (deviceStateRef.current === "speaking") {
-      abortedRef.current = true;
-      playerRef.current?.stop();
-      finalizeAssistantStream();
-      sendBridgeCommand({ type: "abort" });
-    }
+      if (connectionStatusRef.current !== "connected") {
+        try {
+          await connect();
+        } catch {
+          return;
+        }
+      }
+      if (token !== voiceSessionTokenRef.current) return;
 
-    abortedRef.current = false;
-    autoContinueVoiceRef.current = mode === "auto";
-    await startMicInternal(mode);
-  }, [
-    clearResumeTimer,
-    connect,
-    finalizeAssistantStream,
-    getPlayer,
-    sendBridgeCommand,
-    startMicInternal,
-  ]);
+      if (deviceStateRef.current === "speaking") {
+        abortedRef.current = true;
+        playerRef.current?.stop();
+        finalizeAssistantStream();
+        sendBridgeCommand({ type: "abort" });
+      }
+
+      abortedRef.current = false;
+      autoContinueVoiceRef.current = mode === "auto";
+      await startMicInternal(mode, token);
+    },
+    [
+      clearResumeTimer,
+      connect,
+      finalizeAssistantStream,
+      getPlayer,
+      sendBridgeCommand,
+      startMicInternal,
+    ]
+  );
 
   const stopVoiceListening = useCallback(() => {
+    voiceSessionTokenRef.current += 1;
     autoContinueVoiceRef.current = false;
     ttsStopReceivedRef.current = false;
     clearResumeTimer();
     if (deviceStateRef.current === "listening" || recorderRef.current?.isRecording()) {
       stopMicInternal(true);
       setDeviceStateSynced("idle");
+    } else {
+      activeListeningModeRef.current = null;
+      setActiveListeningMode(null);
     }
   }, [clearResumeTimer, setDeviceStateSynced, stopMicInternal]);
 
@@ -808,6 +858,7 @@ export function useXiaozhiChat(
     volume,
     muted,
     isRecording,
+    activeListeningMode,
     isSpeechActive,
     micLevel,
     connect,

@@ -53,6 +53,7 @@ export function TelegramManager({
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [sendingSummary, setSendingSummary] = useState(false);
   const [checking, setChecking] = useState(false);
   const [forceAlertOnManual, setForceAlertOnManual] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -78,6 +79,8 @@ export function TelegramManager({
           alertCooldownMinutes: cfg.alertCooldownMinutes,
           checkMode: cfg.checkMode,
           notifyOnRecovery: cfg.notifyOnRecovery,
+          dailySummaryEnabled: cfg.dailySummaryEnabled,
+          dailySummaryTime: cfg.dailySummaryTime,
         }),
       });
       const data = (await res.json()) as { telegram?: TelegramConfig; error?: string };
@@ -137,6 +140,33 @@ export function TelegramManager({
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleSendDailySummary = async () => {
+    setSendingSummary(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/admin/telegram/daily-summary", { method: "POST" });
+      const data = (await res.json()) as { ok?: boolean; day?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setFeedback({
+          type: "err",
+          text: data.error || `Không thể gửi báo cáo ngày (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      setFeedback({
+        type: "ok",
+        text: `Đã gửi báo cáo tổng kết ngày ${data.day || "hôm nay"} tới Telegram thành công!`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: `Lỗi gửi báo cáo ngày: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setSendingSummary(false);
     }
   };
 
@@ -244,7 +274,7 @@ export function TelegramManager({
                 1. Cài đặt Bot Telegram nhận cảnh báo
               </h2>
               <p className="text-xs text-slate-500">
-                Token được lưu bảo mật tại <code className="font-mono">web/data/telegram.json</code>, không bao giờ gửi xuống trình duyệt công khai.
+                Token được lưu bảo mật trong SQLite (<code className="font-mono">web/data/sumi.db</code>), không bao giờ gửi xuống trình duyệt công khai.
               </p>
             </div>
           </div>
@@ -451,6 +481,60 @@ export function TelegramManager({
           </div>
         </div>
 
+        {/* Daily Summary Schedule */}
+        <div className="mt-4 rounded-xl border border-sky-200/80 bg-sky-50/50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-bold text-slate-900">
+                Báo cáo tổng kết cuối ngày qua Telegram
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                Tự động gửi tổng lượt chat, online cao nhất, uptime và top kết nối hay lỗi nhất mỗi ngày (giờ VN UTC+7).
+              </p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-sky-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={cfg.dailySummaryEnabled}
+                onChange={(e) => patchCfg({ dailySummaryEnabled: e.target.checked })}
+                className="h-4 w-4 rounded accent-sky-600"
+              />
+              Bật báo cáo ngày
+            </label>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="text-xs font-semibold text-slate-700">Giờ gửi (UTC+7):</label>
+              <input
+                type="time"
+                value={cfg.dailySummaryTime}
+                onChange={(e) => patchCfg({ dailySummaryTime: e.target.value })}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 outline-none focus:border-sky-400"
+              />
+              {cfg.lastDailySummaryDate ? (
+                <span className="text-[11px] text-slate-500">
+                  Gửi tự động gần nhất: <strong className="text-slate-700">{cfg.lastDailySummaryDate}</strong>
+                </span>
+              ) : null}
+            </div>
+
+            <button
+              type="button"
+              disabled={sendingSummary || !cfg.botToken.trim() || !cfg.chatId.trim()}
+              onClick={() => void handleSendDailySummary()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {sendingSummary ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              Gửi báo cáo ngày ngay
+            </button>
+          </div>
+        </div>
+
         <div className="mt-4 flex justify-end border-t border-slate-100 pt-4">
           <button
             type="button"
@@ -556,6 +640,11 @@ export function TelegramManager({
                     {item.latencyMs ? (
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
                         {item.latencyMs}ms
+                      </span>
+                    ) : null}
+                    {item.circuitOpen ? (
+                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                        Circuit mở
                       </span>
                     ) : null}
                   </div>

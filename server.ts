@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import next from "next";
 import { WebSocketServer } from "ws";
 import { startHealthMonitorScheduler } from "./src/server/health-monitor";
+import { extractClientIp } from "./src/server/rate-limiter";
 import { XiaozhiBridgeSession } from "./src/server/xiaozhi-bridge";
 
 const dev = !process.argv.includes("--prod") && process.env.NODE_ENV !== "production";
@@ -15,8 +16,8 @@ app.prepare().then(() => {
   const upgradeHandler = app.getUpgradeHandler();
   const wss = new WebSocketServer({ noServer: true });
 
-  wss.on("connection", (ws) => {
-    new XiaozhiBridgeSession(ws);
+  wss.on("connection", (ws, req) => {
+    new XiaozhiBridgeSession(ws, extractClientIp(req));
   });
 
   const server = createServer((req, res) => {

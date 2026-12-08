@@ -56,6 +56,12 @@ export async function PUT(request: Request) {
   if (typeof body.notifyOnRecovery === "boolean") {
     update.notifyOnRecovery = body.notifyOnRecovery;
   }
+  if (typeof body.dailySummaryEnabled === "boolean") {
+    update.dailySummaryEnabled = body.dailySummaryEnabled;
+  }
+  if (typeof body.dailySummaryTime === "string") {
+    update.dailySummaryTime = body.dailySummaryTime.trim();
+  }
 
   const error = validateTelegramUpdate(update);
   if (error) {

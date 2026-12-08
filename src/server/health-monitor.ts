@@ -16,13 +16,23 @@ import {
   setInflightHealthCheck,
 } from "./active-connections";
 import { loadAllBots } from "./bot-store";
+import { getVnClock, getVnDateKey } from "./db";
 import { checkOta } from "./ota-client";
-import { escapeTelegramHtml, sendTelegramMessage } from "./telegram-client";
+import {
+  getDailyConnectionStats,
+  getDailyStats,
+  getDayUptimeStats,
+  loadGuardConfig,
+  pruneOldLogs,
+  recordHealthCheckLog,
+} from "./stats-store";
+import { escapeTelegramHtml, sendTelegramMessage, type TelegramSendResult } from "./telegram-client";
 import {
   isTelegramConfigured,
   loadHealthState,
   loadTelegramConfig,
   saveHealthState,
+  saveTelegramConfig,
   type ConnectionHealthResult,
   type HealthCheckMode,
   type HealthMonitorState,
@@ -31,6 +41,7 @@ import {
 const WS_PROBE_TIMEOUT_MS = 10_000;
 const MAX_CONCURRENCY = 4;
 const STARTUP_DELAY_MS = 15_000;
+const DAILY_SUMMARY_TICK_MS = 60_000;
 
 function rawDataToBuffer(data: RawData): Buffer {
   if (Buffer.isBuffer(data)) return data;
@@ -126,7 +137,7 @@ export function probeWebSocketConnection(conn: BotConnection): Promise<ProbeOutc
         if (msg.transport === "websocket") {
           finish(true);
         } else {
-          finish(false, `Server hello trả về transport không hỗ trợ: ${String(msg.transport)}`);
+          finish(false, `Server hello trả về transport không hợp lệ: ${String(msg.transport)}`);
         }
       } else if (msg.type === "alert") {
         const alertMsg =
@@ -201,6 +212,7 @@ async function checkSingleConnection(
   bot: BotConfig,
   conn: BotConnection,
   checkMode: HealthCheckMode,
+  circuitThreshold: number,
   prev: ConnectionHealthResult | undefined
 ): Promise<ConnectionHealthResult> {
   const checkedAt = Date.now();
@@ -236,7 +248,6 @@ async function checkSingleConnection(
 
   if (shouldCheckWs) {
     if (isConnectionInUse(conn.id)) {
-      // A live user chat session is currently connected on this device; do not kick it off.
       wsOk = true;
       skippedActive = true;
     } else {
@@ -255,6 +266,10 @@ async function checkSingleConnection(
   const ok = errors.length === 0;
   const error = errors.length > 0 ? errors.join(" | ") : undefined;
 
+  const consecutiveFailures = ok ? 0 : (prev?.consecutiveFailures ?? 0) + 1;
+  const circuitOpen = !ok && (Boolean(prev?.circuitOpen) || consecutiveFailures >= circuitThreshold);
+  const circuitOpenedAt = circuitOpen ? prev?.circuitOpenedAt ?? checkedAt : undefined;
+
   return {
     botId: bot.id,
     connectionId: conn.id,
@@ -269,7 +284,9 @@ async function checkSingleConnection(
     wsError,
     latencyMs,
     checkedAt,
-    consecutiveFailures: ok ? 0 : (prev?.consecutiveFailures ?? 0) + 1,
+    consecutiveFailures,
+    circuitOpen: circuitOpen || undefined,
+    circuitOpenedAt,
     lastAlertedAt: prev?.lastAlertedAt,
     lastAlertedError: prev?.lastAlertedError,
   };
@@ -300,15 +317,26 @@ function formatBotTag(botId: BotId): string {
   return botId === "en" ? "🇬🇧 EN" : "🇻🇳 VI";
 }
 
-function formatTimestamp(ts: number): string {
-  try {
-    return new Date(ts).toLocaleString("vi-VN", {
-      hour12: false,
-      timeZone: "Asia/Ho_Chi_Minh",
-    });
-  } catch {
-    return new Date(ts).toISOString();
+function formatVnTimestamp(ts: number): string {
+  const d = new Date(ts + 7 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} ${pad(
+    d.getUTCDate()
+  )}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+}
+
+function formatVnShortTime(ts: number): string {
+  const d = new Date(ts + 7 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+function formatDayDisplay(dayKey: string): string {
+  const parts = dayKey.split("-");
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
   }
+  return dayKey;
 }
 
 function buildFailureAlertHtml(
@@ -322,14 +350,15 @@ function buildFailureAlertHtml(
     `Hoạt động: <b>${totalHealthy}/${totalChecked}</b> kết nối`,
     "",
   ];
-  const footer = `\n🕒 <i>${escapeTelegramHtml(formatTimestamp(now))}</i>`;
+  const footer = `\n🕒 <i>${escapeTelegramHtml(formatVnTimestamp(now))}</i>`;
   const lines: string[] = [...header];
 
   let omitted = 0;
   for (const item of items) {
+    const cbTag = item.circuitOpen ? " · ⛔ <i>Tạm loại khỏi random</i>" : "";
     const entry =
       `• <b>[${formatBotTag(item.botId)}] ${escapeTelegramHtml(item.label)}</b>` +
-      ` (<code>${escapeTelegramHtml(item.deviceId)}</code>)\n` +
+      ` (<code>${escapeTelegramHtml(item.deviceId)}</code>)${cbTag}\n` +
       `  └ ${escapeTelegramHtml(item.error || "Lỗi không xác định")}`;
 
     const candidate = `${lines.join("\n")}\n${entry}${footer}`;
@@ -358,7 +387,7 @@ function buildRecoveryAlertHtml(
     `Hoạt động: <b>${totalHealthy}/${totalChecked}</b> kết nối`,
     "",
   ];
-  const footer = `\n🕒 <i>${escapeTelegramHtml(formatTimestamp(now))}</i>`;
+  const footer = `\n🕒 <i>${escapeTelegramHtml(formatVnTimestamp(now))}</i>`;
 
   let omitted = 0;
   for (const item of items) {
@@ -376,6 +405,96 @@ function buildRecoveryAlertHtml(
   }
 
   return `${lines.join("\n")}${footer}`;
+}
+
+/** Sends an immediate non-blocking alert when a live chat failover trips a Circuit Breaker. */
+export async function notifyCircuitBreakerOpened(
+  botId: BotId,
+  conn: BotConnection,
+  reason: string,
+  consecutiveFailures: number
+): Promise<void> {
+  const cfg = loadTelegramConfig();
+  if (!cfg.enabled || !isTelegramConfigured(cfg)) return;
+
+  const now = Date.now();
+  const html = [
+    "⛔ <b>Circuit Breaker kích hoạt — Tạm loại kết nối</b>",
+    `• <b>[${formatBotTag(botId)}] ${escapeTelegramHtml(conn.label)}</b> (<code>${escapeTelegramHtml(conn.deviceId)}</code>)`,
+    `• Lỗi liên tiếp: <b>${consecutiveFailures}</b> lần`,
+    `• Lý do: ${escapeTelegramHtml(reason)}`,
+    "• Hệ thống đã tự động failover người dùng sang kết nối khác và sẽ tự khôi phục khi health check báo OK.",
+    `🕒 <i>${escapeTelegramHtml(formatVnTimestamp(now))}</i>`,
+  ].join("\n");
+
+  await sendTelegramMessage(cfg, html).catch(() => {});
+}
+
+export function buildDailySummaryHtml(day = getVnDateKey()): string {
+  const stats = getDailyStats(day);
+  const uptime = getDayUptimeStats(day);
+  const connStats = getDailyConnectionStats(day);
+
+  const topFailing = connStats
+    .map((c) => ({
+      ...c,
+      totalErrors: c.healthChecksFailed + c.handshakeErrors,
+    }))
+    .filter((c) => c.totalErrors > 0)
+    .sort((a, b) => b.totalErrors - a.totalErrors)
+    .slice(0, 5);
+
+  const uptimeLine =
+    uptime.uptimePct !== null
+      ? `🟢 Uptime kiểm tra: <b>${uptime.uptimePct}%</b> (${uptime.okChecks}/${uptime.totalChecks} lần)`
+      : "🟢 Uptime kiểm tra: <i>Chưa có dữ liệu check hôm nay</i>";
+
+  const peakTime = stats.peakOnlineAt ? ` (lúc ${formatVnShortTime(stats.peakOnlineAt)})` : "";
+
+  const lines: string[] = [
+    `📊 <b>Báo cáo tổng kết ngày ${escapeTelegramHtml(formatDayDisplay(day))} — Sumi</b>`,
+    "",
+    `💬 Tổng tin nhắn: <b>${stats.messagesTotal}</b> (Chữ: ${stats.messagesText} · Giọng nói: ${stats.messagesVoice})`,
+    `🗣 Tổng phiên chat: <b>${stats.sessionsTotal}</b> (🇻🇳 VI: ${stats.sessionsVi} · 🇬🇧 EN: ${stats.sessionsEn})`,
+    `👥 Online cao nhất: <b>${stats.peakOnline}</b> người${peakTime}`,
+    uptimeLine,
+    `🛡 Auto-failover: <b>${stats.failoversTotal}</b> · Chặn spam IP: <b>${stats.rateLimitedTotal}</b> · Ngắt idle: <b>${stats.idleDisconnectsTotal}</b>`,
+  ];
+
+  if (topFailing.length > 0) {
+    lines.push("", "⚠️ <b>Kết nối hay lỗi nhất hôm nay:</b>");
+    for (const c of topFailing) {
+      lines.push(
+        `• <b>[${formatBotTag(c.botId)}] ${escapeTelegramHtml(c.label)}</b> — <b>${c.totalErrors}</b> lỗi (health: ${c.healthChecksFailed}, handshake: ${c.handshakeErrors})`
+      );
+    }
+  } else {
+    lines.push("", "✨ Không ghi nhận kết nối nào bị lỗi trong ngày!");
+  }
+
+  lines.push(`\n🕒 <i>${escapeTelegramHtml(formatVnTimestamp(Date.now()))}</i>`);
+  return lines.join("\n");
+}
+
+export async function sendDailySummaryNow(
+  day = getVnDateKey(),
+  markSent = false
+): Promise<TelegramSendResult & { day: string }> {
+  const cfg = loadTelegramConfig();
+  if (!isTelegramConfigured(cfg)) {
+    return {
+      ok: false,
+      day,
+      error: "Chưa cấu hình Bot Token hoặc Chat ID trong phần Telegram.",
+    };
+  }
+
+  const html = buildDailySummaryHtml(day);
+  const res = await sendTelegramMessage(cfg, html);
+  if (res.ok && markSent) {
+    saveTelegramConfig({ lastDailySummaryDate: day });
+  }
+  return { ...res, day };
 }
 
 export interface HealthCheckRunSummary {
@@ -414,6 +533,7 @@ async function executeHealthCheckCycle(
 ): Promise<HealthCheckRunSummary> {
   const startedAt = Date.now();
   const cfg = loadTelegramConfig();
+  const guard = loadGuardConfig();
   const prevState = loadHealthState();
   const bots = loadAllBots();
 
@@ -428,7 +548,13 @@ async function executeHealthCheckCycle(
   }
 
   const checkedList = await mapWithConcurrency(targets, MAX_CONCURRENCY, ({ bot, conn }) =>
-    checkSingleConnection(bot, conn, cfg.checkMode, prevState.results[conn.id])
+    checkSingleConnection(
+      bot,
+      conn,
+      cfg.checkMode,
+      guard.circuitBreakerThreshold,
+      prevState.results[conn.id]
+    )
   );
 
   const finishedAt = Date.now();
@@ -441,23 +567,39 @@ async function executeHealthCheckCycle(
   let failedCount = 0;
 
   for (const res of checkedList) {
+    recordHealthCheckLog({
+      connectionId: res.connectionId,
+      botId: res.botId,
+      label: res.label,
+      ok: res.ok,
+      latencyMs: res.latencyMs,
+      error: res.error,
+      checkedAt: res.checkedAt,
+    });
+
     const prev = prevState.results[res.connectionId];
     if (res.ok) {
       healthyCount += 1;
-      if (prev && !prev.ok && prev.lastAlertedAt) {
+      if (prev && !prev.ok && (prev.lastAlertedAt || prev.circuitOpen)) {
         toRecover.push(res);
       }
-      // Clear previous alert marker once recovered
       res.lastAlertedAt = undefined;
       res.lastAlertedError = undefined;
     } else {
       failedCount += 1;
       const isNewFailure = !prev || prev.ok;
+      const circuitJustTripped = Boolean(res.circuitOpen && !prev?.circuitOpen);
       const errorChanged = Boolean(prev && !prev.ok && prev.lastAlertedError !== res.error);
       const cooldownElapsed =
         !prev?.lastAlertedAt || finishedAt - prev.lastAlertedAt >= cooldownMs;
 
-      if (options.forceAlertFailures || isNewFailure || errorChanged || cooldownElapsed) {
+      if (
+        options.forceAlertFailures ||
+        isNewFailure ||
+        circuitJustTripped ||
+        errorChanged ||
+        cooldownElapsed
+      ) {
         toAlert.push(res);
       }
     }
@@ -508,6 +650,7 @@ async function executeHealthCheckCycle(
     results: nextResults,
   };
   saveHealthState(nextState);
+  pruneOldLogs(14);
 
   return {
     state: nextState,
@@ -522,6 +665,8 @@ async function executeHealthCheckCycle(
 }
 
 let schedulerTimer: NodeJS.Timeout | null = null;
+let dailySummaryTimer: NodeJS.Timeout | null = null;
+let dailySummarySending = false;
 
 function clearSchedulerTimer(): void {
   if (schedulerTimer) {
@@ -570,9 +715,36 @@ function scheduleNextRun(delayOverrideMs?: number): void {
   }, delayMs);
 }
 
+async function checkDailySummarySchedule(): Promise<void> {
+  if (dailySummarySending) return;
+  const cfg = loadTelegramConfig();
+  if (!cfg.dailySummaryEnabled || !isTelegramConfigured(cfg)) return;
+
+  const { day, hhmm } = getVnClock();
+  if (cfg.lastDailySummaryDate === day) return;
+  if (hhmm < cfg.dailySummaryTime) return;
+
+  dailySummarySending = true;
+  try {
+    const res = await sendDailySummaryNow(day, true);
+    if (res.ok) {
+      console.log(`[HealthMonitor] Sent daily Telegram summary for ${day}`);
+    } else {
+      console.warn(`[HealthMonitor] Daily Telegram summary failed: ${res.error}`);
+    }
+  } catch (err) {
+    console.error(
+      "[HealthMonitor] Daily summary error:",
+      err instanceof Error ? err.message : String(err)
+    );
+  } finally {
+    dailySummarySending = false;
+  }
+}
+
 /**
- * Starts the periodic connection health monitor inside server.ts and registers
- * a reload hook so admin updates take effect immediately without restarting.
+ * Starts the periodic connection health monitor & daily summary scheduler inside server.ts
+ * and registers a reload hook so admin updates take effect immediately without restarting.
  */
 export function startHealthMonitorScheduler(): void {
   const rescheduleFromConfig = () => {
@@ -580,21 +752,30 @@ export function startHealthMonitorScheduler(): void {
     if (!cfg.enabled) {
       clearSchedulerTimer();
       console.log("> Health monitor paused");
-      return;
+    } else {
+      const state = loadHealthState();
+      const intervalMs = Math.max(60_000, cfg.intervalMinutes * 60_000);
+      const elapsed = state.lastRunAt ? Date.now() - state.lastRunAt : Infinity;
+      const nextDelay =
+        elapsed >= intervalMs ? STARTUP_DELAY_MS : Math.max(5_000, intervalMs - elapsed);
+
+      console.log(
+        `> Health monitor active (interval: ${cfg.intervalMinutes}m, mode: ${cfg.checkMode})`
+      );
+      scheduleNextRun(nextDelay);
     }
 
-    const state = loadHealthState();
-    const intervalMs = Math.max(60_000, cfg.intervalMinutes * 60_000);
-    const elapsed = state.lastRunAt ? Date.now() - state.lastRunAt : Infinity;
-    const nextDelay =
-      elapsed >= intervalMs ? STARTUP_DELAY_MS : Math.max(5_000, intervalMs - elapsed);
-
-    console.log(
-      `> Health monitor active (interval: ${cfg.intervalMinutes}m, mode: ${cfg.checkMode})`
-    );
-    scheduleNextRun(nextDelay);
+    if (cfg.dailySummaryEnabled && isTelegramConfigured(cfg)) {
+      console.log(`> Daily Telegram summary scheduled at ${cfg.dailySummaryTime} (UTC+7)`);
+    }
   };
 
   registerSchedulerReload(rescheduleFromConfig);
   rescheduleFromConfig();
+
+  if (!dailySummaryTimer) {
+    dailySummaryTimer = setInterval(() => {
+      void checkDailySummarySchedule();
+    }, DAILY_SUMMARY_TICK_MS);
+  }
 }

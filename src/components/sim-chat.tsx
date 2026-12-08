@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   Send,
+  Share2,
   Square,
   Volume2,
   VolumeX,
@@ -19,6 +20,7 @@ import {
 import { MusicPlayer } from "@/components/music-player";
 import { MusicSearchPanel } from "@/components/music-search-panel";
 import { PwaInstallButton } from "@/components/pwa-install-button";
+import { ShareChatModal } from "@/components/share-chat-modal";
 import { FlagIcon, MascotSvg } from "@/components/svg-icons";
 import { useXiaozhiChat } from "@/hooks/use-xiaozhi-chat";
 import { getEmotionMeta } from "@/lib/emotions";
@@ -33,7 +35,11 @@ import {
 interface SimChatProps {
   bots: PublicBotInfo[];
   initialConnectionIds?: Partial<Record<BotId, string>>;
+  siteName?: string;
+  siteUrl?: string;
 }
+
+const PTT_HOLD_THRESHOLD_MS = 320;
 
 interface UiCopy {
   shortLabel: string;
@@ -47,6 +53,9 @@ interface UiCopy {
   error: string;
   recordingHint: string;
   waitingVoiceHint: string;
+  pttHoldingHint: string;
+  micTitle: string;
+  shareTitle: string;
   limitReachedHint: string;
   clearTitle: string;
   muteTitle: string;
@@ -69,6 +78,9 @@ const UI_COPY: Record<BotId, UiCopy> = {
     error: "Mất kết nối",
     recordingHint: "Đang gửi giọng nói — nói xong sẽ tự ngắt",
     waitingVoiceHint: "Đang chờ giọng nói... (lọc nhiễu nền đang bật)",
+    pttHoldingHint: "Nhấn giữ để nói — thả tay để gửi ngay",
+    micTitle: "Chạm: nói tự động · Nhấn giữ: nhấn giữ để nói",
+    shareTitle: "Chụp & chia sẻ đoạn chat",
     limitReachedHint: "Đã đạt giới hạn ký tự — vui lòng dùng Voice để gửi văn bản dài",
     clearTitle: "Làm mới cuộc trò chuyện",
     muteTitle: "Tắt âm thanh",
@@ -93,6 +105,9 @@ const UI_COPY: Record<BotId, UiCopy> = {
     error: "Disconnected",
     recordingHint: "Sending voice — auto-sends when you pause",
     waitingVoiceHint: "Waiting for voice... (noise gate active)",
+    pttHoldingHint: "Hold to talk — release to send",
+    micTitle: "Tap: auto VAD · Hold: push to talk",
+    shareTitle: "Share chat card",
     limitReachedHint: "Character limit reached — please use Voice for longer messages",
     clearTitle: "New conversation",
     muteTitle: "Mute audio",
@@ -227,7 +242,12 @@ const ChatBubble = memo(function ChatBubble({
   );
 });
 
-export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
+export function SimChat({
+  bots,
+  initialConnectionIds,
+  siteName = "Sumi Chat",
+  siteUrl = "https://sim.vuiz.net",
+}: SimChatProps) {
   const defaultBotId = useMemo<BotId>(() => {
     const firstAvailable = bots.find((b) => b.available);
     return firstAvailable ? firstAvailable.id : bots[0]?.id ?? "vi";
@@ -236,6 +256,8 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
   const [selectedBotId, setSelectedBotId] = useState<BotId>(defaultBotId);
   const [inputText, setInputText] = useState("");
   const [showMusicSearch, setShowMusicSearch] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [isHoldingPtt, setIsHoldingPtt] = useState(false);
   const [musicSearchSeed, setMusicSearchSeed] = useState<{
     query: string;
     tracks: MusicTrack[];
@@ -445,14 +467,87 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
     }
   };
 
-  const handleMicClick = () => {
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerActiveRef = useRef(false);
+  const pttTriggeredRef = useRef(false);
+
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearHoldTimer(), [clearHoldTimer]);
+
+  const handleMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!activeBot?.available) return;
-    if (chat.isRecording || chat.deviceState === "listening") {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+
+    // If currently listening in auto VAD mode, tapping the mic immediately stops it.
+    if (
+      (chat.isRecording || chat.deviceState === "listening") &&
+      chat.activeListeningMode !== "manual"
+    ) {
+      clearHoldTimer();
+      pointerActiveRef.current = false;
+      pttTriggeredRef.current = false;
       chat.stopVoiceListening();
-    } else {
-      void chat.startVoiceListening();
+      return;
+    }
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if synthetic event has no active pointer
+    }
+
+    clearHoldTimer();
+    pointerActiveRef.current = true;
+    pttTriggeredRef.current = false;
+
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      if (!pointerActiveRef.current) return;
+      pttTriggeredRef.current = true;
+      setIsHoldingPtt(true);
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(15);
+      }
+      void chat.startVoiceListening("manual");
+    }, PTT_HOLD_THRESHOLD_MS);
+  };
+
+  const handleMicPointerEnd = (cancelled = false) => {
+    clearHoldTimer();
+    if (!pointerActiveRef.current) return;
+    pointerActiveRef.current = false;
+
+    if (pttTriggeredRef.current) {
+      pttTriggeredRef.current = false;
+      setIsHoldingPtt(false);
+      chat.stopVoiceListening();
+    } else if (!cancelled) {
+      void chat.startVoiceListening("auto");
     }
   };
+
+  const handleMicKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!activeBot?.available) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (chat.isRecording || chat.deviceState === "listening") {
+        chat.stopVoiceListening();
+      } else {
+        void chat.startVoiceListening("auto");
+      }
+    }
+  };
+
+  const canShareChat = useMemo(
+    () => chat.messages.some((m) => m.role !== "system" && !m.streaming),
+    [chat.messages]
+  );
 
   const emotionMeta = getEmotionMeta(chat.emotion);
 
@@ -576,6 +671,18 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
             </button>
 
             <PwaInstallButton botId={selectedBotId} />
+
+            {canShareChat ? (
+              <button
+                type="button"
+                onClick={() => setShowShareModal(true)}
+                title={copy.shareTitle}
+                aria-label={copy.shareTitle}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/60 text-slate-800 transition hover:bg-white"
+              >
+                <Share2 className="h-4 w-4" />
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -728,10 +835,10 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
             keyboardOpen ? "pb-2.5" : "pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           }`}
         >
-          {chat.isRecording ? (
+          {chat.isRecording || isHoldingPtt ? (
             <div
               className={`mb-2 flex items-center justify-between gap-3 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
-                chat.isSpeechActive
+                isHoldingPtt || chat.activeListeningMode === "manual" || chat.isSpeechActive
                   ? "bg-rose-50 text-rose-700 ring-rose-200"
                   : "bg-amber-50 text-amber-900 ring-amber-200"
               }`}
@@ -739,21 +846,31 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={`h-2 w-2 shrink-0 animate-pulse rounded-full ${
-                    chat.isSpeechActive ? "bg-rose-500" : "bg-amber-500"
+                    isHoldingPtt || chat.activeListeningMode === "manual" || chat.isSpeechActive
+                      ? "bg-rose-500"
+                      : "bg-amber-500"
                   }`}
                 />
                 <span className="truncate">
-                  {chat.isSpeechActive ? copy.recordingHint : copy.waitingVoiceHint}
+                  {isHoldingPtt || chat.activeListeningMode === "manual"
+                    ? copy.pttHoldingHint
+                    : chat.isSpeechActive
+                    ? copy.recordingHint
+                    : copy.waitingVoiceHint}
                 </span>
               </div>
               <div
                 className={`h-2 w-20 shrink-0 overflow-hidden rounded-full ${
-                  chat.isSpeechActive ? "bg-rose-200" : "bg-amber-200"
+                  isHoldingPtt || chat.activeListeningMode === "manual" || chat.isSpeechActive
+                    ? "bg-rose-200"
+                    : "bg-amber-200"
                 }`}
               >
                 <div
                   className={`h-full rounded-full transition-[width] duration-75 ${
-                    chat.isSpeechActive ? "bg-rose-500" : "bg-amber-500"
+                    isHoldingPtt || chat.activeListeningMode === "manual" || chat.isSpeechActive
+                      ? "bg-rose-500"
+                      : "bg-amber-500"
                   }`}
                   style={{ width: `${Math.max(8, Math.round(chat.micLevel * 100))}%` }}
                 />
@@ -761,7 +878,7 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
             </div>
           ) : null}
 
-          {atLimit && !chat.isRecording ? (
+          {atLimit && !chat.isRecording && !isHoldingPtt ? (
             <p className="mb-2 px-1 text-[11px] font-medium text-amber-700">
               {copy.limitReachedHint}
             </p>
@@ -774,19 +891,26 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
             }}
             className="flex items-center gap-2"
           >
-            {/* Mic Button */}
+            {/* Unified Single Mic Button: Short Tap = Auto VAD, Hold = Push-to-Talk */}
             <button
               type="button"
               disabled={!activeBot?.available}
-              onClick={handleMicClick}
-              title={chat.isRecording ? copy.stopLabel : "Voice"}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                chat.isRecording
+              onPointerDown={handleMicPointerDown}
+              onPointerUp={() => handleMicPointerEnd(false)}
+              onPointerCancel={() => handleMicPointerEnd(true)}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={handleMicKeyDown}
+              title={chat.isRecording ? copy.stopLabel : copy.micTitle}
+              aria-label={chat.isRecording ? copy.stopLabel : copy.micTitle}
+              className={`flex h-11 w-11 shrink-0 select-none touch-none items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                isHoldingPtt || chat.activeListeningMode === "manual"
+                  ? "scale-110 bg-rose-600 text-white shadow-lg shadow-rose-500/40 ring-4 ring-rose-300/70"
+                  : chat.isRecording
                   ? "bg-rose-500 text-white shadow-md shadow-rose-500/30 hover:bg-rose-600"
-                  : "bg-amber-100 text-amber-900 hover:bg-amber-200"
+                  : "bg-amber-100 text-amber-900 hover:bg-amber-200 active:scale-95"
               }`}
             >
-              {chat.isRecording ? (
+              {chat.isRecording && chat.activeListeningMode !== "manual" && !isHoldingPtt ? (
                 <MicOff className="h-5 w-5" />
               ) : (
                 <Mic className="h-5 w-5" />
@@ -844,6 +968,18 @@ export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
           </form>
         </footer>
       </div>
+
+      {/* Share Chat Card Modal */}
+      {showShareModal ? (
+        <ShareChatModal
+          botId={selectedBotId}
+          botName={activeBot?.displayName || "Sumi"}
+          siteName={siteName}
+          siteUrl={siteUrl}
+          messages={chat.messages}
+          onClose={() => setShowShareModal(false)}
+        />
+      ) : null}
     </div>
   );
 }

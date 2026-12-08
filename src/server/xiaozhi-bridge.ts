@@ -5,26 +5,52 @@ import {
   decodeBinaryAudioFrame,
   encodeBinaryAudioFrame,
 } from "../lib/ws-binary-framing";
-import { markConnectionActive, unmarkConnectionActive } from "./active-connections";
-import { loadBot, resolveBotConnection } from "./bot-store";
-import { searchMusic } from "./music-service";
 import {
   DEFAULT_MAX_TEXT_LENGTH,
   OPUS_FRAME_DURATION_MS,
   UPLINK_FRAME_SAMPLES,
   UPLINK_SAMPLE_RATE,
   isBotId,
+  type BotConfig,
+  type BotConnection,
+  type BotId,
   type BridgeConnectPayload,
   type BridgeToClientMessage,
   type ClientToBridgeMessage,
   type MusicTrack,
   type ProtocolVersion,
 } from "../lib/xiaozhi-types";
+import { markConnectionActive, unmarkConnectionActive } from "./active-connections";
+import {
+  loadBot,
+  pickSmartAvailableConnection,
+  resolveBotConnection,
+} from "./bot-store";
+import { notifyCircuitBreakerOpened } from "./health-monitor";
+import { searchMusic } from "./music-service";
+import {
+  acquireIpWsSlot,
+  checkIpMessageRateLimit,
+  releaseIpWsSlot,
+} from "./rate-limiter";
+import {
+  loadGuardConfig,
+  recordChatMessage,
+  recordChatSession,
+  recordConnectionHandshakeErrorStat,
+  recordFailoverEvent,
+  recordIdleDisconnectEvent,
+} from "./stats-store";
+import {
+  recordRealtimeHandshakeFailure,
+  recordRealtimeHandshakeSuccess,
+} from "./telegram-store";
 
 type OpusSampleRate = 8000 | 12000 | 16000 | 24000 | 48000;
 
 const UPLINK_FRAME_BYTES = UPLINK_FRAME_SAMPLES * 2; // 16-bit PCM mono = 1920 bytes
 const HELLO_TIMEOUT_MS = 10_000;
+const MAX_FAILOVER_ATTEMPTS = 3;
 // Protocol frames may contain server details; only forward them to clients when debugging.
 const DEBUG_PROTOCOL = process.env.XIAOZHI_DEBUG === "1";
 
@@ -47,10 +73,25 @@ function rawDataToBuffer(data: RawData): Buffer {
   return Buffer.from(data);
 }
 
+interface PendingConnectContext {
+  bot: BotConfig;
+  conn: BotConnection;
+  failedIds: Set<string>;
+  volume?: number;
+  muted?: boolean;
+  startedAt: number;
+}
+
 export class XiaozhiBridgeSession {
   private readonly clientWs: WebSocket;
+  private readonly clientIp: string;
+  private ipSlotHeld = false;
+  private clientClosed = false;
+
   private upstreamWs: WebSocket | null = null;
   private helloTimer: NodeJS.Timeout | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private pendingConnect: PendingConnectContext | null = null;
 
   private config: BridgeConnectPayload | null = null;
   private protocolVersion: ProtocolVersion = 1;
@@ -64,13 +105,32 @@ export class XiaozhiBridgeSession {
   private currentTrack: MusicTrack | null = null;
   private listenStartMs = 0;
   private activeConnId: string | null = null;
+  private activeBotId: BotId | null = null;
+  private lastTextSentAt = 0;
 
   private opusEncoder: OpusScript | null = null;
   private opusDecoder: OpusScript | null = null;
   private pcmUplinkBuffer: Buffer = Buffer.alloc(0);
 
-  constructor(clientWs: WebSocket) {
+  constructor(clientWs: WebSocket, clientIp = "unknown") {
     this.clientWs = clientWs;
+    this.clientIp = clientIp;
+
+    const slot = acquireIpWsSlot(this.clientIp);
+    if (!slot.allowed) {
+      this.sendToClient({
+        type: "bridge_error",
+        message: `Bạn đang mở quá nhiều phiên chat cùng lúc (tối đa ${slot.limit} tab). Vui lòng đóng bớt tab cũ rồi thử lại.`,
+      });
+      try {
+        this.clientWs.close(1008, "too_many_connections");
+      } catch {
+        this.clientWs.terminate();
+      }
+      return;
+    }
+    this.ipSlotHeld = true;
+
     this.clientWs.on("message", (data, isBinary) => {
       if (isBinary) {
         this.handleClientBinary(rawDataToBuffer(data));
@@ -104,6 +164,33 @@ export class XiaozhiBridgeSession {
       summary,
       payload,
     });
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private touchIdleTimer(): void {
+    this.clearIdleTimer();
+    if (!this.ready || this.clientClosed) return;
+    const idleSec = loadGuardConfig().idleTimeoutSeconds;
+    if (idleSec <= 0) return;
+
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.ready || this.clientClosed) return;
+      this.logProtocol("sys", `Releasing idle upstream session after ${idleSec}s`);
+      try {
+        recordIdleDisconnectEvent();
+      } catch {
+        // Ignore stats error
+      }
+      this.closeUpstream();
+      this.sendToClient({ type: "bridge_closed", reason: "idle_timeout" });
+    }, idleSec * 1000);
   }
 
   private sendUpstreamJson(obj: Record<string, unknown>, logSummary?: string): boolean {
@@ -143,22 +230,7 @@ export class XiaozhiBridgeSession {
           });
           return;
         }
-        this.connectUpstream({
-          connectionId: conn.id,
-          wsUrl: conn.wsUrl,
-          token: conn.wsToken,
-          protocolVersion: conn.protocolVersion,
-          deviceId: conn.deviceId,
-          clientId: conn.clientId,
-          boardName: conn.boardName,
-          firmwareVersion: conn.firmwareVersion,
-          maxTextLength: bot.maxTextLength,
-          botId: bot.id,
-          musicApiUrl: bot.musicApiUrl,
-          language: bot.language,
-          volume: msg.volume,
-          muted: msg.muted,
-        });
+        this.startUpstreamAttempt(bot, conn, new Set<string>(), msg.volume, msg.muted);
         break;
       }
       case "bridge_disconnect":
@@ -171,6 +243,34 @@ export class XiaozhiBridgeSession {
             ? msg.text.trim().slice(0, this.maxTextLength)
             : "";
         if (!text || !this.ready) return;
+
+        const rate = checkIpMessageRateLimit(this.clientIp);
+        if (!rate.allowed) {
+          this.sendToClient({
+            type: "bridge_error",
+            message:
+              this.config?.botId === "en"
+                ? `Too many messages (limit ${rate.limit}/min). Please wait a few seconds.`
+                : `Bạn gửi tin nhắn quá nhanh (tối đa ${rate.limit} lần/phút). Vui lòng chờ vài giây.`,
+          });
+          return;
+        }
+
+        this.touchIdleTimer();
+        this.lastTextSentAt = Date.now();
+        if (this.config) {
+          try {
+            recordChatMessage(
+              this.config.botId,
+              this.config.connectionId,
+              this.config.connectionLabel,
+              "text"
+            );
+          } catch {
+            // Ignore stats failure
+          }
+        }
+
         // Port of Protocol::SendWakeWordDetected (listen/detect) for text input
         this.sendUpstreamJson(
           {
@@ -185,6 +285,20 @@ export class XiaozhiBridgeSession {
       }
       case "start_listening": {
         if (!this.ready) return;
+
+        const rate = checkIpMessageRateLimit(this.clientIp);
+        if (!rate.allowed) {
+          this.sendToClient({
+            type: "bridge_error",
+            message:
+              this.config?.botId === "en"
+                ? `Too many voice turns (limit ${rate.limit}/min). Please wait a few seconds.`
+                : `Bạn thao tác quá nhanh (tối đa ${rate.limit} lần/phút). Vui lòng chờ vài giây.`,
+          });
+          return;
+        }
+
+        this.touchIdleTimer();
         this.pcmUplinkBuffer = Buffer.alloc(0);
         this.listenStartMs = Date.now();
         this.sendUpstreamJson(
@@ -200,6 +314,7 @@ export class XiaozhiBridgeSession {
       }
       case "stop_listening": {
         if (!this.ready) return;
+        this.touchIdleTimer();
         this.flushPendingUplinkPcm();
         this.sendUpstreamJson(
           {
@@ -213,6 +328,7 @@ export class XiaozhiBridgeSession {
       }
       case "abort": {
         if (!this.ready) return;
+        this.touchIdleTimer();
         this.pcmUplinkBuffer = Buffer.alloc(0);
         const abortMsg: Record<string, unknown> = {
           session_id: this.sessionId,
@@ -235,7 +351,10 @@ export class XiaozhiBridgeSession {
         if (this.muted) {
           this.releaseDecoder();
         }
-        this.logProtocol("sys", `Audio downlink ${this.muted ? "muted (skipping decode & stream)" : "unmuted"}`);
+        this.logProtocol(
+          "sys",
+          `Audio downlink ${this.muted ? "muted (skipping decode & stream)" : "unmuted"}`
+        );
         break;
       }
     }
@@ -250,6 +369,8 @@ export class XiaozhiBridgeSession {
     ) {
       return;
     }
+
+    this.touchIdleTimer();
 
     if (!this.opusEncoder) {
       this.opusEncoder = new OpusScript(
@@ -280,14 +401,23 @@ export class XiaozhiBridgeSession {
       this.opusEncoder
     ) {
       const padded = Buffer.alloc(UPLINK_FRAME_BYTES);
-      this.pcmUplinkBuffer.copy(padded, 0, 0, Math.min(this.pcmUplinkBuffer.length, UPLINK_FRAME_BYTES));
+      this.pcmUplinkBuffer.copy(
+        padded,
+        0,
+        0,
+        Math.min(this.pcmUplinkBuffer.length, UPLINK_FRAME_BYTES)
+      );
       this.encodeAndSendPcmFrame(padded);
     }
     this.pcmUplinkBuffer = Buffer.alloc(0);
   }
 
   private encodeAndSendPcmFrame(pcmFrame: Buffer): void {
-    if (!this.opusEncoder || !this.upstreamWs || this.upstreamWs.readyState !== WebSocket.OPEN) {
+    if (
+      !this.opusEncoder ||
+      !this.upstreamWs ||
+      this.upstreamWs.readyState !== WebSocket.OPEN
+    ) {
       return;
     }
     try {
@@ -300,19 +430,126 @@ export class XiaozhiBridgeSession {
       );
       this.upstreamWs.send(framed, { binary: true });
     } catch (err) {
-      this.logProtocol("sys", `Opus encode error: ${err instanceof Error ? err.message : String(err)}`);
+      this.logProtocol(
+        "sys",
+        `Opus encode error: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
   }
 
-  private connectUpstream(config: BridgeConnectPayload): void {
+  private startUpstreamAttempt(
+    bot: BotConfig,
+    conn: BotConnection,
+    failedIds: Set<string>,
+    volume?: number,
+    muted?: boolean
+  ): void {
+    if (this.clientClosed) return;
+    const isInitialAttempt = failedIds.size === 0;
+    this.pendingConnect = {
+      bot,
+      conn,
+      failedIds,
+      volume,
+      muted,
+      startedAt: Date.now(),
+    };
+
+    this.connectUpstream(
+      {
+        connectionId: conn.id,
+        connectionLabel: conn.label,
+        wsUrl: conn.wsUrl,
+        token: conn.wsToken,
+        protocolVersion: conn.protocolVersion,
+        deviceId: conn.deviceId,
+        clientId: conn.clientId,
+        boardName: conn.boardName,
+        firmwareVersion: conn.firmwareVersion,
+        maxTextLength: bot.maxTextLength,
+        botId: bot.id,
+        musicApiUrl: bot.musicApiUrl,
+        language: bot.language,
+        volume,
+        muted,
+      },
+      isInitialAttempt
+    );
+  }
+
+  /**
+   * Handles a handshake failure before bridge_ready: records failure for Circuit Breaker
+   * and seamlessly fails over to another healthy/idle connection when available.
+   */
+  private handleHandshakeFailure(
+    reason: string,
+    clientMessage: string,
+    detail?: string
+  ): void {
+    const ctx = this.pendingConnect;
+    this.pendingConnect = null;
     this.closeUpstream();
+
+    if (this.clientClosed) return;
+
+    if (ctx) {
+      try {
+        recordConnectionHandshakeErrorStat(ctx.bot.id, ctx.conn.id, ctx.conn.label);
+        const cb = recordRealtimeHandshakeFailure(ctx.bot.id, ctx.conn, reason);
+        if (cb.circuitJustOpened) {
+          void notifyCircuitBreakerOpened(
+            ctx.bot.id,
+            ctx.conn,
+            reason,
+            cb.consecutiveFailures
+          );
+        }
+      } catch {
+        // Never block failover on stats write errors
+      }
+
+      ctx.failedIds.add(ctx.conn.id);
+      if (ctx.failedIds.size < MAX_FAILOVER_ATTEMPTS) {
+        const freshBot = loadBot(ctx.bot.id);
+        const fallbackConn = pickSmartAvailableConnection(freshBot, ctx.failedIds);
+        if (fallbackConn) {
+          try {
+            recordFailoverEvent();
+          } catch {
+            // Ignore stats failure
+          }
+          this.logProtocol(
+            "sys",
+            `Failover: ${ctx.conn.label} (${reason}) -> ${fallbackConn.label}`
+          );
+          this.startUpstreamAttempt(
+            freshBot,
+            fallbackConn,
+            ctx.failedIds,
+            ctx.volume,
+            ctx.muted
+          );
+          return;
+        }
+      }
+    }
+
+    this.sendToClient({
+      type: "bridge_error",
+      message: clientMessage,
+      detail: DEBUG_PROTOCOL ? detail : undefined,
+    });
+  }
+
+  private connectUpstream(config: BridgeConnectPayload, notifyConnecting: boolean): void {
+    this.closeUpstream(false);
 
     const wsUrl = (config.wsUrl || "").trim();
     if (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://")) {
-      this.sendToClient({
-        type: "bridge_error",
-        message: "WebSocket URL không hợp lệ (cần bắt đầu bằng ws:// hoặc wss://).",
-      });
+      this.handleHandshakeFailure(
+        "WebSocket URL không hợp lệ",
+        "WebSocket URL không hợp lệ (cần bắt đầu bằng ws:// hoặc wss://)."
+      );
       return;
     }
 
@@ -343,12 +580,12 @@ export class XiaozhiBridgeSession {
 
     const rawToken = (config.token || "").trim();
     if (rawToken.length > 0) {
-      headers.Authorization = rawToken.includes(" ")
-        ? rawToken
-        : `Bearer ${rawToken}`;
+      headers.Authorization = rawToken.includes(" ") ? rawToken : `Bearer ${rawToken}`;
     }
 
-    this.sendToClient({ type: "bridge_connecting" });
+    if (notifyConnecting) {
+      this.sendToClient({ type: "bridge_connecting" });
+    }
     this.logProtocol("sys", `Connecting upstream WebSocket v${this.protocolVersion}`, {
       connectionId: config.connectionId,
       wsUrl,
@@ -365,11 +602,12 @@ export class XiaozhiBridgeSession {
         handshakeTimeout: 10_000,
       });
     } catch (err) {
-      this.sendToClient({
-        type: "bridge_error",
-        message: "Không thể khởi tạo kết nối WebSocket.",
-        detail: err instanceof Error ? err.message : String(err),
-      });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.handleHandshakeFailure(
+        msg,
+        "Không thể khởi tạo kết nối WebSocket.",
+        msg
+      );
       return;
     }
 
@@ -400,11 +638,10 @@ export class XiaozhiBridgeSession {
 
       this.helloTimer = setTimeout(() => {
         if (!this.ready && this.upstreamWs === ws) {
-          this.sendToClient({
-            type: "bridge_error",
-            message: "Server không phản hồi handshake hello trong 10 giây.",
-          });
-          this.closeUpstream();
+          this.handleHandshakeFailure(
+            "Server không phản hồi hello trong 10s",
+            "Server không phản hồi handshake hello trong 10 giây."
+          );
         }
       }, HELLO_TIMEOUT_MS);
     });
@@ -419,10 +656,31 @@ export class XiaozhiBridgeSession {
       }
     });
 
+    ws.on("unexpected-response", (_req, res) => {
+      if (this.upstreamWs !== ws) return;
+      const code = res.statusCode ?? 0;
+      this.logProtocol("sys", `Upstream unexpected HTTP ${code}`);
+      this.handleHandshakeFailure(
+        `HTTP ${code}`,
+        "Không thể kết nối tới máy chủ chat. Vui lòng thử lại sau.",
+        `HTTP ${code} (${wsUrl})`
+      );
+    });
+
     ws.on("close", (code, reasonBuf) => {
       if (this.upstreamWs !== ws) return;
       const reason = reasonBuf.toString("utf8");
-      this.logProtocol("sys", `Upstream closed (code=${code}${reason ? `, reason=${reason}` : ""})`);
+      this.logProtocol(
+        "sys",
+        `Upstream closed (code=${code}${reason ? `, reason=${reason}` : ""})`
+      );
+      if (!this.ready && this.pendingConnect) {
+        this.handleHandshakeFailure(
+          `WS đóng sớm (code=${code}${reason ? `, ${reason}` : ""})`,
+          "Không thể kết nối tới máy chủ chat. Vui lòng thử lại sau."
+        );
+        return;
+      }
       this.releaseUpstreamResources();
       this.sendToClient({
         type: "bridge_closed",
@@ -434,6 +692,14 @@ export class XiaozhiBridgeSession {
     ws.on("error", (err) => {
       if (this.upstreamWs !== ws) return;
       this.logProtocol("sys", `Upstream error: ${err.message}`);
+      if (!this.ready && this.pendingConnect) {
+        this.handleHandshakeFailure(
+          err.message,
+          "Không thể kết nối tới máy chủ chat. Vui lòng thử lại sau.",
+          `${err.message} (${wsUrl})`
+        );
+        return;
+      }
       this.sendToClient({
         type: "bridge_error",
         message: "Không thể kết nối tới máy chủ chat. Vui lòng thử lại sau.",
@@ -460,6 +726,28 @@ export class XiaozhiBridgeSession {
     if (type === "hello") {
       this.handleServerHello(msg);
       return;
+    }
+
+    this.touchIdleTimer();
+
+    // Count voice transcripts (ignore echo right after typed send_text)
+    if (
+      type === "stt" &&
+      typeof msg.text === "string" &&
+      msg.text.trim() &&
+      Date.now() - this.lastTextSentAt > 4000 &&
+      this.config
+    ) {
+      try {
+        recordChatMessage(
+          this.config.botId,
+          this.config.connectionId,
+          this.config.connectionLabel,
+          "voice"
+        );
+      } catch {
+        // Ignore stats error
+      }
     }
 
     if (type === "mcp") {
@@ -535,11 +823,10 @@ export class XiaozhiBridgeSession {
   private handleServerHello(msg: Record<string, unknown>): void {
     this.logProtocol("in", "hello (server ack)", msg);
     if (msg.transport !== "websocket") {
-      this.sendToClient({
-        type: "bridge_error",
-        message: `Transport không được hỗ trợ trong server hello: ${String(msg.transport)}`,
-      });
-      this.closeUpstream();
+      this.handleHandshakeFailure(
+        `Unsupported transport: ${String(msg.transport)}`,
+        `Transport không được hỗ trợ trong server hello: ${String(msg.transport)}`
+      );
       return;
     }
 
@@ -547,6 +834,9 @@ export class XiaozhiBridgeSession {
       clearTimeout(this.helloTimer);
       this.helloTimer = null;
     }
+
+    const ctx = this.pendingConnect;
+    this.pendingConnect = null;
 
     this.sessionId = typeof msg.session_id === "string" ? msg.session_id : "";
 
@@ -561,19 +851,33 @@ export class XiaozhiBridgeSession {
         : OPUS_FRAME_DURATION_MS;
 
     this.releaseCodecs();
-    // Codecs are created lazily: decoder only when unmuted, encoder only when mic audio arrives.
-
     this.ready = true;
+
     const connId = this.config?.connectionId || "";
-    if (connId) {
+    const botId = this.config?.botId || null;
+    if (connId && botId) {
       if (this.activeConnId && this.activeConnId !== connId) {
-        unmarkConnectionActive(this.activeConnId);
+        unmarkConnectionActive(this.activeConnId, this.activeBotId ?? undefined);
       }
       if (this.activeConnId !== connId) {
-        markConnectionActive(connId);
+        markConnectionActive(connId, botId);
         this.activeConnId = connId;
+        this.activeBotId = botId;
+      }
+
+      if (ctx) {
+        const latencyMs = Math.max(1, Date.now() - ctx.startedAt);
+        try {
+          recordChatSession(botId, connId, ctx.conn.label);
+          recordRealtimeHandshakeSuccess(botId, ctx.conn, latencyMs);
+        } catch {
+          // Ignore stats error
+        }
       }
     }
+
+    this.touchIdleTimer();
+
     this.sendToClient({
       type: "bridge_ready",
       sessionId: this.sessionId,
@@ -587,6 +891,8 @@ export class XiaozhiBridgeSession {
     if (this.clientWs.readyState !== WebSocket.OPEN) {
       return;
     }
+
+    this.touchIdleTimer();
 
     // Fast path: when muted on protocol v1 (raw Opus), skip all decoding & client streaming.
     if (this.muted && this.protocolVersion === 1) {
@@ -622,7 +928,10 @@ export class XiaozhiBridgeSession {
         this.clientWs.send(pcm, { binary: true });
       }
     } catch (err) {
-      this.logProtocol("sys", `Opus decode error: ${err instanceof Error ? err.message : String(err)}`);
+      this.logProtocol(
+        "sys",
+        `Opus decode error: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
   }
 
@@ -654,9 +963,11 @@ export class XiaozhiBridgeSession {
       clearTimeout(this.helloTimer);
       this.helloTimer = null;
     }
+    this.clearIdleTimer();
     if (this.activeConnId) {
-      unmarkConnectionActive(this.activeConnId);
+      unmarkConnectionActive(this.activeConnId, this.activeBotId ?? undefined);
       this.activeConnId = null;
+      this.activeBotId = null;
     }
     this.upstreamWs = null;
     this.ready = false;
@@ -664,7 +975,10 @@ export class XiaozhiBridgeSession {
     this.releaseCodecs();
   }
 
-  private closeUpstream(): void {
+  private closeUpstream(clearPending = true): void {
+    if (clearPending) {
+      this.pendingConnect = null;
+    }
     const ws = this.upstreamWs;
     this.releaseUpstreamResources();
     if (ws) {
@@ -678,6 +992,11 @@ export class XiaozhiBridgeSession {
   }
 
   private cleanup(): void {
-    this.closeUpstream();
+    this.clientClosed = true;
+    this.closeUpstream(true);
+    if (this.ipSlotHeld) {
+      this.ipSlotHeld = false;
+      releaseIpWsSlot(this.clientIp);
+    }
   }
 }

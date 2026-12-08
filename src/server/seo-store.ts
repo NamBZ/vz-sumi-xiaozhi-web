@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getDataDir, getSettingJson, setSettingJson } from "./db";
 
 export interface SeoFaqItem {
   question: string;
@@ -23,8 +24,9 @@ export interface SeoConfig {
   updatedAt: number;
 }
 
-const DATA_DIR = process.env.XIAOZHI_DATA_DIR || path.join(process.cwd(), "data");
-const SEO_FILE = path.join(DATA_DIR, "seo.json");
+function getLegacySeoFile(): string {
+  return path.join(getDataDir(), "seo.json");
+}
 
 export function createDefaultSeoConfig(): SeoConfig {
   const envUrl = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(
@@ -156,11 +158,21 @@ function normalizeSeo(raw: unknown): SeoConfig {
 }
 
 export function loadSeoConfig(): SeoConfig {
+  const stored = getSettingJson<SeoConfig>("seo");
+  if (stored) {
+    return normalizeSeo(stored);
+  }
+
+  // One-time migration from legacy data/seo.json if present
   try {
-    const raw = JSON.parse(fs.readFileSync(SEO_FILE, "utf8")) as unknown;
-    return normalizeSeo(raw);
+    const legacy = JSON.parse(fs.readFileSync(getLegacySeoFile(), "utf8")) as unknown;
+    const normalized = normalizeSeo(legacy);
+    setSettingJson("seo", normalized);
+    return normalized;
   } catch {
-    return createDefaultSeoConfig();
+    const fresh = createDefaultSeoConfig();
+    setSettingJson("seo", fresh);
+    return fresh;
   }
 }
 
@@ -171,9 +183,6 @@ export function saveSeoConfig(patch: Partial<Omit<SeoConfig, "updatedAt">>): Seo
     ...patch,
     updatedAt: Date.now(),
   });
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = `${SEO_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, SEO_FILE);
+  setSettingJson("seo", next);
   return next;
 }

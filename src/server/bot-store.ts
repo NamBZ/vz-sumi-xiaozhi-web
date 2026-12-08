@@ -21,20 +21,9 @@ import {
   type ProtocolVersion,
   type PublicBotInfo,
 } from "../lib/xiaozhi-types";
-
-/**
- * Bot configuration persisted on the server (never sent to public clients).
- * Both the Next.js API routes and the custom WebSocket bridge run in the same
- * Node process but in separate module graphs, so the JSON file is the single
- * source of truth and is re-read on each access.
- */
-function getDataDir(): string {
-  return process.env.XIAOZHI_DATA_DIR || path.join(process.cwd(), "data");
-}
-
-function getStoreFile(): string {
-  return path.join(getDataDir(), "bots.json");
-}
+import { getConnectionActiveCount } from "./active-connections";
+import { getDataDir, getDb, withTransaction } from "./db";
+import { loadConnectionHealthMap, resetConnectionCircuit } from "./telegram-store";
 
 interface BotLanguageDefaults {
   displayName: string;
@@ -60,6 +49,10 @@ const BOT_DEFAULTS: Record<BotId, BotLanguageDefaults> = {
     connectionLabelPrefix: "Connection",
   },
 };
+
+function getLegacyStoreFile(): string {
+  return path.join(getDataDir(), "bots.json");
+}
 
 function defaultConnectionLabel(botId: BotId, indexNumber: number): string {
   return `${BOT_DEFAULTS[botId].connectionLabelPrefix} #${indexNumber}`;
@@ -132,20 +125,17 @@ function normalizeConnection(
   raw: unknown,
   indexNumber: number,
   seenIds: Set<string>
-): { conn: BotConnection; mutated: boolean } {
+): BotConnection {
   const base = createDefaultConnection(botId, indexNumber);
   if (!raw || typeof raw !== "object") {
     seenIds.add(base.id);
-    return { conn: base, mutated: true };
+    return base;
   }
 
   const r = raw as Partial<BotConnection>;
-  let mutated = false;
-
   let connId = typeof r.id === "string" ? r.id.trim() : "";
   if (!connId || seenIds.has(connId)) {
     connId = base.id;
-    mutated = true;
   }
   seenIds.add(connId);
 
@@ -154,11 +144,8 @@ function normalizeConnection(
 
   const hasValidMac = typeof r.deviceId === "string" && isValidMac(r.deviceId);
   const hasValidUuid = typeof r.clientId === "string" && isValidUuid(r.clientId);
-  if (!hasValidMac || !hasValidUuid) {
-    mutated = true;
-  }
 
-  const conn: BotConnection = {
+  return {
     id: connId,
     label: trimStr(r.label, base.label) || base.label,
     enabled: typeof r.enabled === "boolean" ? r.enabled : base.enabled,
@@ -173,21 +160,16 @@ function normalizeConnection(
     activated: Boolean(r.activated),
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : base.updatedAt,
   };
-
-  return { conn, mutated };
 }
 
-type LegacyBotShape = Partial<BotConfig> & Partial<Omit<BotConnection, "id" | "label" | "enabled">>;
+type LegacyBotShape = Partial<BotConfig> &
+  Partial<Omit<BotConnection, "id" | "label" | "enabled">>;
 
-function normalizeBot(id: BotId, raw: unknown): { bot: BotConfig; mutated: boolean } {
+function normalizeLegacyBot(id: BotId, raw: unknown): BotConfig {
   const base = createDefaultBot(id);
-  if (!raw || typeof raw !== "object") {
-    return { bot: base, mutated: true };
-  }
+  if (!raw || typeof raw !== "object") return base;
 
   const r = raw as LegacyBotShape;
-  let mutated = false;
-
   const maxTextLength =
     typeof r.maxTextLength === "number" &&
     Number.isInteger(r.maxTextLength) &&
@@ -197,40 +179,31 @@ function normalizeBot(id: BotId, raw: unknown): { bot: BotConfig; mutated: boole
       : base.maxTextLength;
 
   const seenIds = new Set<string>();
-  let connections: BotConnection[];
+  const connections = Array.isArray(r.connections)
+    ? r.connections.map((item, idx) => normalizeConnection(id, item, idx + 1, seenIds))
+    : [
+        normalizeConnection(
+          id,
+          {
+            label: defaultConnectionLabel(id, 1),
+            enabled: true,
+            otaUrl: r.otaUrl,
+            deviceId: r.deviceId,
+            clientId: r.clientId,
+            boardName: r.boardName,
+            firmwareVersion: r.firmwareVersion,
+            wsUrl: r.wsUrl,
+            wsToken: r.wsToken,
+            protocolVersion: r.protocolVersion,
+            activated: r.activated,
+            updatedAt: r.updatedAt,
+          },
+          1,
+          seenIds
+        ),
+      ];
 
-  if (Array.isArray(r.connections)) {
-    connections = r.connections.map((item, idx) => {
-      const normalized = normalizeConnection(id, item, idx + 1, seenIds);
-      if (normalized.mutated) mutated = true;
-      return normalized.conn;
-    });
-  } else {
-    // Auto-migrate legacy single-connection bots.json format without losing activated devices.
-    mutated = true;
-    const migrated = normalizeConnection(
-      id,
-      {
-        label: defaultConnectionLabel(id, 1),
-        enabled: true,
-        otaUrl: r.otaUrl,
-        deviceId: r.deviceId,
-        clientId: r.clientId,
-        boardName: r.boardName,
-        firmwareVersion: r.firmwareVersion,
-        wsUrl: r.wsUrl,
-        wsToken: r.wsToken,
-        protocolVersion: r.protocolVersion,
-        activated: r.activated,
-        updatedAt: r.updatedAt,
-      },
-      1,
-      seenIds
-    );
-    connections = [migrated.conn];
-  }
-
-  const bot: BotConfig = {
+  return {
     id,
     displayName: trimStr(r.displayName, base.displayName) || base.displayName,
     enabled: typeof r.enabled === "boolean" ? r.enabled : base.enabled,
@@ -241,39 +214,159 @@ function normalizeBot(id: BotId, raw: unknown): { bot: BotConfig; mutated: boole
     connections,
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : base.updatedAt,
   };
-
-  return { bot, mutated };
 }
 
-function writeStore(bots: Record<BotId, BotConfig>): void {
-  const dataDir = getDataDir();
-  const storeFile = getStoreFile();
-  fs.mkdirSync(dataDir, { recursive: true });
-  const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
-  const tmp = `${storeFile}.${suffix}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(bots, null, 2), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, storeFile);
+function insertBotWithConnections(db: ReturnType<typeof getDb>, bot: BotConfig): void {
+  db.prepare(
+    `INSERT INTO bots (id, display_name, enabled, greeting, language, max_text_length, music_api_url, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       display_name = excluded.display_name,
+       enabled = excluded.enabled,
+       greeting = excluded.greeting,
+       language = excluded.language,
+       max_text_length = excluded.max_text_length,
+       music_api_url = excluded.music_api_url,
+       updated_at = excluded.updated_at`
+  ).run(
+    bot.id,
+    bot.displayName,
+    bot.enabled ? 1 : 0,
+    bot.greeting,
+    bot.language,
+    bot.maxTextLength,
+    bot.musicApiUrl,
+    bot.updatedAt
+  );
+
+  const stmt = db.prepare(
+    `INSERT INTO bot_connections (
+       id, bot_id, sort_order, label, enabled, ota_url, device_id, client_id,
+       board_name, firmware_version, ws_url, ws_token, protocol_version, activated, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       bot_id = excluded.bot_id,
+       sort_order = excluded.sort_order,
+       label = excluded.label,
+       enabled = excluded.enabled,
+       ota_url = excluded.ota_url,
+       device_id = excluded.device_id,
+       client_id = excluded.client_id,
+       board_name = excluded.board_name,
+       firmware_version = excluded.firmware_version,
+       ws_url = excluded.ws_url,
+       ws_token = excluded.ws_token,
+       protocol_version = excluded.protocol_version,
+       activated = excluded.activated,
+       updated_at = excluded.updated_at`
+  );
+
+  bot.connections.forEach((conn, idx) => {
+    stmt.run(
+      conn.id,
+      bot.id,
+      idx,
+      conn.label,
+      conn.enabled ? 1 : 0,
+      conn.otaUrl,
+      conn.deviceId,
+      conn.clientId,
+      conn.boardName,
+      conn.firmwareVersion,
+      conn.wsUrl,
+      conn.wsToken,
+      conn.protocolVersion,
+      conn.activated ? 1 : 0,
+      conn.updatedAt
+    );
+  });
+}
+
+function ensureBotsSeeded(): void {
+  const db = getDb();
+  const rows = db.prepare("SELECT id FROM bots").all() as Array<{ id: string }>;
+  const existing = new Set(rows.map((r) => r.id));
+  if (BOT_IDS.every((id) => existing.has(id))) {
+    return;
+  }
+
+  let legacyParsed: Record<string, unknown> = {};
+  try {
+    legacyParsed = JSON.parse(fs.readFileSync(getLegacyStoreFile(), "utf8")) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    // No legacy bots.json file
+  }
+
+  withTransaction((tx) => {
+    for (const id of BOT_IDS) {
+      if (existing.has(id)) continue;
+      const bot = legacyParsed[id] ? normalizeLegacyBot(id, legacyParsed[id]) : createDefaultBot(id);
+      insertBotWithConnections(tx, bot);
+    }
+  });
+}
+
+function rowToConnection(row: Record<string, unknown>): BotConnection {
+  const pv = Number(row.protocol_version);
+  return {
+    id: String(row.id),
+    label: String(row.label),
+    enabled: Number(row.enabled) === 1,
+    otaUrl: String(row.ota_url),
+    deviceId: String(row.device_id),
+    clientId: String(row.client_id),
+    boardName: String(row.board_name),
+    firmwareVersion: String(row.firmware_version),
+    wsUrl: String(row.ws_url),
+    wsToken: String(row.ws_token),
+    protocolVersion: pv === 2 || pv === 3 ? pv : 1,
+    activated: Number(row.activated) === 1,
+    updatedAt: Number(row.updated_at),
+  };
 }
 
 export function loadAllBots(): Record<BotId, BotConfig> {
-  const storeFile = getStoreFile();
-  let parsed: Record<string, unknown> = {};
-  let needsWrite = false;
-  try {
-    parsed = JSON.parse(fs.readFileSync(storeFile, "utf8")) as Record<string, unknown>;
-  } catch {
-    needsWrite = true;
+  ensureBotsSeeded();
+  const db = getDb();
+  const botRows = db.prepare("SELECT * FROM bots").all() as Array<Record<string, unknown>>;
+  const connRows = db
+    .prepare("SELECT * FROM bot_connections ORDER BY sort_order ASC, rowid ASC")
+    .all() as Array<Record<string, unknown>>;
+
+  const connsByBot: Record<BotId, BotConnection[]> = { vi: [], en: [] };
+  for (const row of connRows) {
+    const botId: BotId = row.bot_id === "en" ? "en" : "vi";
+    connsByBot[botId].push(rowToConnection(row));
+  }
+
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const row of botRows) {
+    byId.set(String(row.id), row);
   }
 
   const result = {} as Record<BotId, BotConfig>;
   for (const id of BOT_IDS) {
-    if (!parsed[id]) needsWrite = true;
-    const normalized = normalizeBot(id, parsed[id]);
-    if (normalized.mutated) needsWrite = true;
-    result[id] = normalized.bot;
+    const row = byId.get(id);
+    if (!row) {
+      result[id] = createDefaultBot(id);
+      continue;
+    }
+    result[id] = {
+      id,
+      displayName: String(row.display_name),
+      enabled: Number(row.enabled) === 1,
+      greeting: String(row.greeting),
+      language: String(row.language),
+      maxTextLength: Number(row.max_text_length || DEFAULT_MAX_TEXT_LENGTH),
+      musicApiUrl: String(row.music_api_url || ""),
+      connections: connsByBot[id],
+      updatedAt: Number(row.updated_at),
+    };
   }
-  // Persist generated identities and migrated schemas so IDs stay stable (equivalent to ESP32 NVS).
-  if (needsWrite) writeStore(result);
+
   return result;
 }
 
@@ -282,7 +375,10 @@ export function loadBot(id: BotId): BotConfig {
 }
 
 export type BotUpdate = Partial<
-  Pick<BotConfig, "displayName" | "enabled" | "greeting" | "language" | "maxTextLength" | "musicApiUrl">
+  Pick<
+    BotConfig,
+    "displayName" | "enabled" | "greeting" | "language" | "maxTextLength" | "musicApiUrl"
+  >
 >;
 
 export type BotConnectionUpdate = Partial<Omit<BotConnection, "id" | "updatedAt">>;
@@ -341,16 +437,48 @@ export function validateConnectionUpdate(update: BotConnectionUpdate): string | 
 }
 
 export function updateBot(id: BotId, update: BotUpdate): BotConfig {
-  const all = loadAllBots();
-  const current = all[id];
-  const next = normalizeBot(id, {
+  const current = loadBot(id);
+  const now = Date.now();
+  const next: BotConfig = {
     ...current,
-    ...update,
-    connections: current.connections,
-    updatedAt: Date.now(),
-  }).bot;
-  all[id] = next;
-  writeStore(all);
+    displayName:
+      update.displayName !== undefined
+        ? update.displayName.trim() || current.displayName
+        : current.displayName,
+    enabled: typeof update.enabled === "boolean" ? update.enabled : current.enabled,
+    greeting: update.greeting !== undefined ? update.greeting.trim() : current.greeting,
+    language:
+      update.language !== undefined
+        ? update.language.trim() || current.language
+        : current.language,
+    maxTextLength:
+      typeof update.maxTextLength === "number" &&
+      Number.isInteger(update.maxTextLength) &&
+      update.maxTextLength >= 1 &&
+      update.maxTextLength <= 1000
+        ? update.maxTextLength
+        : current.maxTextLength,
+    musicApiUrl:
+      update.musicApiUrl !== undefined ? update.musicApiUrl.trim() : current.musicApiUrl,
+    updatedAt: now,
+  };
+
+  const db = getDb();
+  db.prepare(
+    `UPDATE bots
+     SET display_name = ?, enabled = ?, greeting = ?, language = ?,
+         max_text_length = ?, music_api_url = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    next.displayName,
+    next.enabled ? 1 : 0,
+    next.greeting,
+    next.language,
+    next.maxTextLength,
+    next.musicApiUrl,
+    now,
+    id
+  );
   return next;
 }
 
@@ -378,6 +506,7 @@ export function addBotConnection(
 
   const base = createDefaultConnection(botId, current.connections.length + 1, existingMacs);
   const seenIds = new Set(current.connections.map((c) => c.id));
+  const now = Date.now();
   const merged = normalizeConnection(
     botId,
     {
@@ -386,20 +515,44 @@ export function addBotConnection(
       ...input,
       id: base.id,
       activated: Boolean(input?.activated),
-      updatedAt: Date.now(),
+      updatedAt: now,
     },
     current.connections.length + 1,
     seenIds
-  ).conn;
+  );
 
-  const nextBot: BotConfig = {
-    ...current,
-    connections: [...current.connections, merged],
-    updatedAt: Date.now(),
-  };
-  all[botId] = nextBot;
-  writeStore(all);
-  return { bot: nextBot, connection: merged };
+  withTransaction((db) => {
+    const maxOrderRow = db
+      .prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM bot_connections WHERE bot_id = ?")
+      .get(botId) as { max_order: number };
+    const nextOrder = Number(maxOrderRow?.max_order ?? -1) + 1;
+
+    db.prepare(
+      `INSERT INTO bot_connections (
+         id, bot_id, sort_order, label, enabled, ota_url, device_id, client_id,
+         board_name, firmware_version, ws_url, ws_token, protocol_version, activated, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      merged.id,
+      botId,
+      nextOrder,
+      merged.label,
+      merged.enabled ? 1 : 0,
+      merged.otaUrl,
+      merged.deviceId,
+      merged.clientId,
+      merged.boardName,
+      merged.firmwareVersion,
+      merged.wsUrl,
+      merged.wsToken,
+      merged.protocolVersion,
+      merged.activated ? 1 : 0,
+      now
+    );
+    db.prepare("UPDATE bots SET updated_at = ? WHERE id = ?").run(now, botId);
+  });
+
+  return { bot: loadBot(botId), connection: merged };
 }
 
 export function updateBotConnection(
@@ -407,8 +560,7 @@ export function updateBotConnection(
   connectionId: string,
   update: BotConnectionUpdate
 ): { bot: BotConfig; connection: BotConnection } | null {
-  const all = loadAllBots();
-  const current = all[botId];
+  const current = loadBot(botId);
   const index = current.connections.findIndex((c) => c.id === connectionId);
   if (index === -1) return null;
 
@@ -419,6 +571,7 @@ export function updateBotConnection(
     (update.clientId !== undefined && update.clientId.trim() !== existing.clientId) ||
     (update.otaUrl !== undefined && update.otaUrl.trim() !== existing.otaUrl);
 
+  const now = Date.now();
   const seenIds = new Set(
     current.connections.filter((c) => c.id !== connectionId).map((c) => c.id)
   );
@@ -429,44 +582,66 @@ export function updateBotConnection(
       ...update,
       id: existing.id,
       activated: update.activated ?? (identityChanged ? false : existing.activated),
-      updatedAt: Date.now(),
+      updatedAt: now,
     },
     index + 1,
     seenIds
-  ).conn;
+  );
 
-  const nextConnections = [...current.connections];
-  nextConnections[index] = nextConn;
+  withTransaction((db) => {
+    db.prepare(
+      `UPDATE bot_connections
+       SET label = ?, enabled = ?, ota_url = ?, device_id = ?, client_id = ?,
+           board_name = ?, firmware_version = ?, ws_url = ?, ws_token = ?,
+           protocol_version = ?, activated = ?, updated_at = ?
+       WHERE id = ? AND bot_id = ?`
+    ).run(
+      nextConn.label,
+      nextConn.enabled ? 1 : 0,
+      nextConn.otaUrl,
+      nextConn.deviceId,
+      nextConn.clientId,
+      nextConn.boardName,
+      nextConn.firmwareVersion,
+      nextConn.wsUrl,
+      nextConn.wsToken,
+      nextConn.protocolVersion,
+      nextConn.activated ? 1 : 0,
+      now,
+      connectionId,
+      botId
+    );
+    db.prepare("UPDATE bots SET updated_at = ? WHERE id = ?").run(now, botId);
+  });
 
-  const nextBot: BotConfig = {
-    ...current,
-    connections: nextConnections,
-    updatedAt: Date.now(),
-  };
-  all[botId] = nextBot;
-  writeStore(all);
-  return { bot: nextBot, connection: nextConn };
+  // If admin updated connection endpoint/credentials or re-enabled/activated it, clear tripped circuit
+  if (
+    update.wsUrl !== undefined ||
+    update.wsToken !== undefined ||
+    update.deviceId !== undefined ||
+    update.clientId !== undefined ||
+    update.activated === true ||
+    update.enabled === true
+  ) {
+    resetConnectionCircuit(connectionId);
+  }
+
+  return { bot: loadBot(botId), connection: nextConn };
 }
 
 export function deleteBotConnection(
   botId: BotId,
   connectionId: string
 ): { bot: BotConfig } | null {
-  const all = loadAllBots();
-  const current = all[botId];
-  const nextConnections = current.connections.filter((c) => c.id !== connectionId);
-  if (nextConnections.length === current.connections.length) {
-    return null;
-  }
+  ensureBotsSeeded();
+  const db = getDb();
+  const res = db
+    .prepare("DELETE FROM bot_connections WHERE id = ? AND bot_id = ?")
+    .run(connectionId, botId);
+  if (Number(res.changes) === 0) return null;
 
-  const nextBot: BotConfig = {
-    ...current,
-    connections: nextConnections,
-    updatedAt: Date.now(),
-  };
-  all[botId] = nextBot;
-  writeStore(all);
-  return { bot: nextBot };
+  db.prepare("UPDATE bots SET updated_at = ? WHERE id = ?").run(Date.now(), botId);
+  return { bot: loadBot(botId) };
 }
 
 export function isConnectionAvailable(conn: BotConnection): boolean {
@@ -482,31 +657,85 @@ export function isBotAvailable(bot: BotConfig): boolean {
   return getAvailableConnections(bot).length > 0;
 }
 
-export function pickRandomAvailableConnection(bot: BotConfig): BotConnection | null {
-  const available = getAvailableConnections(bot);
+/**
+ * Smart random connection selection:
+ * 1. Excludes circuit-broken & unhealthy connections when healthy alternatives exist.
+ * 2. Prefers idle / least-busy connections (fewest active WebSocket sessions) so
+ *    concurrent users don't collide on the same xiaozhi.me MAC address.
+ * 3. Uniformly randomizes among the best-tier least-busy candidates.
+ */
+export function pickSmartAvailableConnection(
+  bot: BotConfig,
+  excludeIds?: ReadonlySet<string>
+): BotConnection | null {
+  const available = getAvailableConnections(bot).filter(
+    (c) => !excludeIds || !excludeIds.has(c.id)
+  );
   if (available.length === 0) return null;
   if (available.length === 1) return available[0];
-  return available[crypto.randomInt(0, available.length)];
+
+  const healthMap = loadConnectionHealthMap(bot.id);
+
+  // Tier 1: Circuit closed AND not currently failing health checks
+  const healthyTier = available.filter((c) => {
+    const h = healthMap[c.id];
+    if (!h) return true;
+    return !h.circuitOpen && h.ok;
+  });
+
+  // Tier 2: Circuit closed (even if last single check failed)
+  const nonTrippedTier =
+    healthyTier.length > 0
+      ? healthyTier
+      : available.filter((c) => !healthMap[c.id]?.circuitOpen);
+
+  // Tier 3: Last-resort fallback if every connection is tripped
+  const tier = nonTrippedTier.length > 0 ? nonTrippedTier : available;
+
+  // Prefer the least-busy (ideally 0 active sessions) connections inside the selected tier
+  let minActive = Infinity;
+  for (const c of tier) {
+    const active = getConnectionActiveCount(c.id);
+    if (active < minActive) minActive = active;
+  }
+  const leastBusy = tier.filter((c) => getConnectionActiveCount(c.id) === minActive);
+
+  if (leastBusy.length === 1) return leastBusy[0];
+  return leastBusy[crypto.randomInt(0, leastBusy.length)];
+}
+
+/** Alias kept for callers selecting a connection for a new chat page visit. */
+export function pickRandomAvailableConnection(
+  bot: BotConfig,
+  excludeIds?: ReadonlySet<string>
+): BotConnection | null {
+  return pickSmartAvailableConnection(bot, excludeIds);
 }
 
 /**
  * Resolves a connection for a chat session: keeps the pinned connection when it is
- * still available, otherwise picks a random available connection for the language.
+ * still available and not circuit-broken; otherwise picks a smart random healthy/idle one.
  */
 export function resolveBotConnection(
   bot: BotConfig,
-  preferredConnectionId?: string
+  preferredConnectionId?: string,
+  excludeIds?: ReadonlySet<string>
 ): BotConnection | null {
   if (!bot.enabled) return null;
   const trimmed =
     typeof preferredConnectionId === "string" ? preferredConnectionId.trim() : "";
-  if (trimmed) {
+  if (trimmed && (!excludeIds || !excludeIds.has(trimmed))) {
     const pinned = bot.connections.find(
       (c) => c.id === trimmed && isConnectionAvailable(c)
     );
-    if (pinned) return pinned;
+    if (pinned) {
+      const health = loadConnectionHealthMap(bot.id)[pinned.id];
+      if (!health?.circuitOpen) {
+        return pinned;
+      }
+    }
   }
-  return pickRandomAvailableConnection(bot);
+  return pickSmartAvailableConnection(bot, excludeIds);
 }
 
 export function toPublicBot(bot: BotConfig): PublicBotInfo {

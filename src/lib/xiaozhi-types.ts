@@ -113,6 +113,7 @@ export interface ProtocolLogEntry {
 
 export interface BridgeConnectPayload {
   connectionId: string;
+  connectionLabel: string;
   wsUrl: string;
   token: string;
   protocolVersion: ProtocolVersion;

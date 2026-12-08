@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  BarChart3,
   Check,
   CheckCircle2,
   Copy,
@@ -27,9 +28,11 @@ import {
   Wifi,
 } from "lucide-react";
 import { SeoManager } from "@/components/seo-manager";
+import { StatsManager } from "@/components/stats-manager";
 import { FlagIcon, MascotSvg } from "@/components/svg-icons";
 import { TelegramManager } from "@/components/telegram-manager";
 import type { SeoConfig } from "@/server/seo-store";
+import type { AdminStatsPayload } from "@/server/stats-service";
 import type { HealthMonitorState, TelegramConfig } from "@/server/telegram-store";
 import {
   generateClientUuid,
@@ -56,6 +59,7 @@ interface AdminDashboardProps {
   initialSeo: SeoConfig;
   initialTelegram: TelegramConfig;
   initialHealth: HealthMonitorState;
+  initialStats: AdminStatsPayload;
 }
 
 const BOT_META: Record<BotId, { title: string; subtitle: string }> = {
@@ -92,9 +96,11 @@ export function AdminDashboard({
   initialSeo,
   initialTelegram,
   initialHealth,
+  initialStats,
 }: AdminDashboardProps) {
-  const [section, setSection] = useState<"bots" | "telegram" | "seo">("bots");
+  const [section, setSection] = useState<"bots" | "stats" | "telegram" | "seo">("bots");
   const [healthState, setHealthState] = useState<HealthMonitorState>(initialHealth);
+  const [liveOnlineTotal, setLiveOnlineTotal] = useState(initialStats.online.total);
   const [activeTab, setActiveTab] = useState<BotId>("vi");
   const [bots, setBots] = useState<Record<BotId, BotConfig>>(initialBots);
   const [selectedConnByBot, setSelectedConnByBot] = useState<Partial<Record<BotId, string>>>(() => ({
@@ -613,6 +619,23 @@ export function AdminDashboard({
               </button>
               <button
                 type="button"
+                onClick={() => setSection("stats")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  section === "stats"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-emerald-600" />
+                Thống kê
+                {liveOnlineTotal > 0 ? (
+                  <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                    {liveOnlineTotal}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
                 onClick={() => setSection("telegram")}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   section === "telegram"
@@ -656,6 +679,11 @@ export function AdminDashboard({
       <main className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
         {section === "seo" ? (
           <SeoManager initialSeo={initialSeo} />
+        ) : section === "stats" ? (
+          <StatsManager
+            initialStats={initialStats}
+            onOnlineCountChange={setLiveOnlineTotal}
+          />
         ) : section === "telegram" ? (
           <TelegramManager
             initialTelegram={initialTelegram}
@@ -1559,8 +1587,8 @@ export function AdminDashboard({
                 {/* Footer Save Action for Selected Connection */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-8">
                   <p className="text-xs text-slate-500">
-                    Cấu hình được lưu vào{" "}
-                    <code className="font-mono text-slate-700">web/data/bots.json</code> và áp dụng
+                    Cấu hình được lưu vào SQLite (
+                    <code className="font-mono text-slate-700">web/data/sumi.db</code>) và áp dụng
                     ngay cho các phiên chat mới.
                   </p>
                   <button
