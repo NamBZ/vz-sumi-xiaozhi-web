@@ -32,6 +32,7 @@ import {
 
 interface SimChatProps {
   bots: PublicBotInfo[];
+  initialConnectionIds?: Partial<Record<BotId, string>>;
 }
 
 interface UiCopy {
@@ -226,7 +227,7 @@ const ChatBubble = memo(function ChatBubble({
   );
 });
 
-export function SimChat({ bots }: SimChatProps) {
+export function SimChat({ bots, initialConnectionIds }: SimChatProps) {
   const defaultBotId = useMemo<BotId>(() => {
     const firstAvailable = bots.find((b) => b.available);
     return firstAvailable ? firstAvailable.id : bots[0]?.id ?? "vi";
@@ -250,27 +251,33 @@ export function SimChat({ bots }: SimChatProps) {
   const copy = UI_COPY[selectedBotId];
   const maxTextLength = activeBot?.maxTextLength ?? DEFAULT_MAX_TEXT_LENGTH;
   const atLimit = inputText.length >= maxTextLength;
-  const chat = useXiaozhiChat(selectedBotId, Boolean(activeBot?.available), "auto", {
-    onMusicPlay: (track) => {
-      setCurrentTrack(track);
-      setMusicPlaying(true);
-    },
-    onMusicResults: (query, tracks) => {
-      setMusicSearchSeed({ query, tracks });
-      setShowMusicSearch(true);
-    },
-    onMusicControl: (action) => {
-      if (action === "pause") {
-        setMusicPlaying(false);
-      } else if (action === "resume") {
+  const chat = useXiaozhiChat(
+    selectedBotId,
+    Boolean(activeBot?.available),
+    "auto",
+    {
+      onMusicPlay: (track) => {
+        setCurrentTrack(track);
         setMusicPlaying(true);
-      } else if (action === "stop") {
-        setMusicPlaying(false);
-        setCurrentTrack(null);
-        setShowMusicSearch(false);
-      }
+      },
+      onMusicResults: (query, tracks) => {
+        setMusicSearchSeed({ query, tracks });
+        setShowMusicSearch(true);
+      },
+      onMusicControl: (action) => {
+        if (action === "pause") {
+          setMusicPlaying(false);
+        } else if (action === "resume") {
+          setMusicPlaying(true);
+        } else if (action === "stop") {
+          setMusicPlaying(false);
+          setCurrentTrack(null);
+          setShowMusicSearch(false);
+        }
+      },
     },
-  });
+    initialConnectionIds
+  );
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);

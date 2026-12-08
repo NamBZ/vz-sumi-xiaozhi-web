@@ -5,7 +5,7 @@ import {
   decodeBinaryAudioFrame,
   encodeBinaryAudioFrame,
 } from "../lib/ws-binary-framing";
-import { isBotAvailable, loadBot } from "./bot-store";
+import { loadBot, resolveBotConnection } from "./bot-store";
 import { searchMusic } from "./music-service";
 import {
   DEFAULT_MAX_TEXT_LENGTH,
@@ -133,30 +133,30 @@ export class XiaozhiBridgeSession {
           return;
         }
         const bot = loadBot(msg.botId);
-        if (!isBotAvailable(bot)) {
+        const conn = resolveBotConnection(bot, msg.connectionId);
+        if (!conn) {
           this.sendToClient({
             type: "bridge_error",
             message: "Bot is not configured yet. Please contact the administrator.",
           });
           return;
         }
-        this.connectUpstream(
-          {
-            wsUrl: bot.wsUrl,
-            token: bot.wsToken,
-            protocolVersion: bot.protocolVersion,
-            deviceId: bot.deviceId,
-            clientId: bot.clientId,
-            boardName: bot.boardName,
-            firmwareVersion: bot.firmwareVersion,
-            maxTextLength: bot.maxTextLength,
-            botId: bot.id,
-            musicApiUrl: bot.musicApiUrl,
-            language: bot.language,
-            volume: msg.volume,
-            muted: msg.muted,
-          }
-        );
+        this.connectUpstream({
+          connectionId: conn.id,
+          wsUrl: conn.wsUrl,
+          token: conn.wsToken,
+          protocolVersion: conn.protocolVersion,
+          deviceId: conn.deviceId,
+          clientId: conn.clientId,
+          boardName: conn.boardName,
+          firmwareVersion: conn.firmwareVersion,
+          maxTextLength: bot.maxTextLength,
+          botId: bot.id,
+          musicApiUrl: bot.musicApiUrl,
+          language: bot.language,
+          volume: msg.volume,
+          muted: msg.muted,
+        });
         break;
       }
       case "bridge_disconnect":
@@ -348,6 +348,7 @@ export class XiaozhiBridgeSession {
 
     this.sendToClient({ type: "bridge_connecting" });
     this.logProtocol("sys", `Connecting upstream WebSocket v${this.protocolVersion}`, {
+      connectionId: config.connectionId,
       wsUrl,
       headers: {
         ...headers,
@@ -564,6 +565,7 @@ export class XiaozhiBridgeSession {
     this.sendToClient({
       type: "bridge_ready",
       sessionId: this.sessionId,
+      connectionId: this.config?.connectionId || "",
       serverSampleRate: this.serverSampleRate,
       serverFrameDuration: this.serverFrameDuration,
     });

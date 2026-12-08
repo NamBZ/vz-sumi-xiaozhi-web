@@ -42,7 +42,8 @@ export function useXiaozhiChat(
   botId: BotId,
   available: boolean,
   listeningMode: ListeningMode,
-  musicCallbacks?: XiaozhiMusicCallbacks
+  musicCallbacks?: XiaozhiMusicCallbacks,
+  initialConnectionIds?: Partial<Record<BotId, string>>
 ) {
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("disconnected");
@@ -64,6 +65,20 @@ export function useXiaozhiChat(
   listeningModeRef.current = listeningMode;
   const musicCallbacksRef = useRef(musicCallbacks);
   musicCallbacksRef.current = musicCallbacks;
+  // Keeps the randomly assigned connection pinned per language for the entire chat page session.
+  const pinnedConnectionIdsRef = useRef<Partial<Record<BotId, string>>>({
+    ...initialConnectionIds,
+  });
+  if (initialConnectionIds) {
+    for (const [id, connId] of Object.entries(initialConnectionIds) as [
+      BotId,
+      string | undefined,
+    ][]) {
+      if (connId && !pinnedConnectionIdsRef.current[id]) {
+        pinnedConnectionIdsRef.current[id] = connId;
+      }
+    }
+  }
 
   const wsRef = useRef<WebSocket | null>(null);
   const playerRef = useRef<StreamingPcmPlayer | null>(null);
@@ -474,6 +489,7 @@ export function useXiaozhiChat(
         const connectCmd: ClientToBridgeMessage = {
           type: "bridge_connect",
           botId: targetBotId,
+          connectionId: pinnedConnectionIdsRef.current[targetBotId],
           volume: volumeRef.current,
           muted: mutedRef.current,
         };
@@ -508,6 +524,9 @@ export function useXiaozhiChat(
             setDeviceStateSynced("connecting");
             break;
           case "bridge_ready":
+            if (msg.connectionId) {
+              pinnedConnectionIdsRef.current[targetBotId] = msg.connectionId;
+            }
             setConnectionStatusSynced("connected");
             setDeviceStateSynced("idle");
             getPlayer().setSampleRate(msg.serverSampleRate);

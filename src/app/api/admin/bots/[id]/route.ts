@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { updateBot, validateBotUpdate, type BotUpdate } from "@/server/bot-store";
-import { isBotId, type ProtocolVersion } from "@/lib/xiaozhi-types";
+import { isBotId } from "@/lib/xiaozhi-types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,14 +8,7 @@ export const dynamic = "force-dynamic";
 const STRING_FIELDS = [
   "displayName",
   "greeting",
-  "otaUrl",
-  "deviceId",
-  "clientId",
-  "boardName",
-  "firmwareVersion",
   "language",
-  "wsUrl",
-  "wsToken",
   "musicApiUrl",
 ] as const;
 
@@ -32,15 +25,12 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     return NextResponse.json({ error: "JSON không hợp lệ" }, { status: 400 });
   }
 
-  // Whitelist fields so clients cannot inject arbitrary keys.
+  // Whitelist language-level fields so clients cannot inject arbitrary keys.
   const update: BotUpdate = {};
   for (const key of STRING_FIELDS) {
     if (typeof body[key] === "string") update[key] = (body[key] as string).trim();
   }
   if (typeof body.enabled === "boolean") update.enabled = body.enabled;
-  if (body.protocolVersion === 1 || body.protocolVersion === 2 || body.protocolVersion === 3) {
-    update.protocolVersion = body.protocolVersion as ProtocolVersion;
-  }
   if (typeof body.maxTextLength === "number" && Number.isFinite(body.maxTextLength)) {
     update.maxTextLength = Math.round(body.maxTextLength);
   }

@@ -1,6 +1,10 @@
 import { SimChat } from "@/components/sim-chat";
-import { BOT_IDS } from "@/lib/xiaozhi-types";
-import { loadAllBots, toPublicBot } from "@/server/bot-store";
+import { BOT_IDS, type BotId } from "@/lib/xiaozhi-types";
+import {
+  loadAllBots,
+  pickRandomAvailableConnection,
+  toPublicBot,
+} from "@/server/bot-store";
 import { loadSeoConfig, type SeoConfig } from "@/server/seo-store";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +35,13 @@ function buildJsonLd(seo: SeoConfig) {
 export default function HomePage() {
   const all = loadAllBots();
   const publicBots = BOT_IDS.map((id) => toPublicBot(all[id]));
+  const initialConnectionIds: Partial<Record<BotId, string>> = {};
+  for (const id of BOT_IDS) {
+    const picked = pickRandomAvailableConnection(all[id]);
+    if (picked) {
+      initialConnectionIds[id] = picked.id;
+    }
+  }
   const seo = loadSeoConfig();
 
   return (
@@ -39,7 +50,7 @@ export default function HomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: buildJsonLd(seo) }}
       />
-      <SimChat bots={publicBots} />
+      <SimChat bots={publicBots} initialConnectionIds={initialConnectionIds} />
     </>
   );
 }

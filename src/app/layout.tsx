@@ -116,8 +116,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className={`${inter.variable} ${jetbrainsMono.variable}`}>
-      <body className="min-h-screen font-sans text-slate-900 antialiased selection:bg-amber-300/60 selection:text-slate-950">
+    <html
+      lang="vi"
+      className={`${inter.variable} ${jetbrainsMono.variable}`}
+      suppressHydrationWarning
+    >
+      <body
+        className="min-h-screen font-sans text-slate-900 antialiased selection:bg-amber-300/60 selection:text-slate-950"
+        suppressHydrationWarning
+      >
         <PwaRegistrar />
         {children}
       </body>

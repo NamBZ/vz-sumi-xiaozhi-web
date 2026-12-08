@@ -112,6 +112,7 @@ export interface ProtocolLogEntry {
 }
 
 export interface BridgeConnectPayload {
+  connectionId: string;
   wsUrl: string;
   token: string;
   protocolVersion: ProtocolVersion;
@@ -134,28 +135,37 @@ export function isBotId(value: unknown): value is BotId {
   return value === "vi" || value === "en";
 }
 
+/** A single upstream XiaoZhi device/WebSocket connection belonging to a language bot. */
+export interface BotConnection {
+  id: string;
+  label: string;
+  enabled: boolean;
+  otaUrl: string;
+  deviceId: string;
+  clientId: string;
+  boardName: string;
+  firmwareVersion: string;
+  wsUrl: string;
+  wsToken: string;
+  protocolVersion: ProtocolVersion;
+  activated: boolean;
+  updatedAt: number;
+}
+
 /** Server-side bot configuration (stored in data/bots.json, admin only). */
 export interface BotConfig {
   id: BotId;
   displayName: string;
   enabled: boolean;
   greeting: string;
-  otaUrl: string;
-  deviceId: string;
-  clientId: string;
-  boardName: string;
-  firmwareVersion: string;
   language: string;
-  wsUrl: string;
-  wsToken: string;
-  protocolVersion: ProtocolVersion;
   maxTextLength: number;
   musicApiUrl: string;
-  activated: boolean;
+  connections: BotConnection[];
   updatedAt: number;
 }
 
-/** Public bot info exposed to the chat page (never contains tokens). */
+/** Public bot info exposed to the chat page (never contains tokens or device identities). */
 export interface PublicBotInfo {
   id: BotId;
   displayName: string;
@@ -163,10 +173,17 @@ export interface PublicBotInfo {
   greeting: string;
   maxTextLength: number;
   available: boolean;
+  availableConnections: number;
 }
 
 export type ClientToBridgeMessage =
-  | { type: "bridge_connect"; botId: BotId; volume?: number; muted?: boolean }
+  | {
+      type: "bridge_connect";
+      botId: BotId;
+      connectionId?: string;
+      volume?: number;
+      muted?: boolean;
+    }
   | { type: "bridge_disconnect" }
   | { type: "send_text"; text: string }
   | { type: "start_listening"; mode: ListeningMode }
@@ -180,6 +197,7 @@ export type BridgeToClientMessage =
   | {
       type: "bridge_ready";
       sessionId: string;
+      connectionId: string;
       serverSampleRate: number;
       serverFrameDuration: number;
     }

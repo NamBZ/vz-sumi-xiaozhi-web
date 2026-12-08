@@ -1,12 +1,17 @@
 import { buildActivationUrl, buildOtaHeaders, buildOtaRequestBody } from "../lib/ota-payload";
-import type { BotConfig, OtaActivateResult, OtaCheckResult } from "../lib/xiaozhi-types";
+import type {
+  BotConfig,
+  BotConnection,
+  OtaActivateResult,
+  OtaCheckResult,
+} from "../lib/xiaozhi-types";
 
-function identityOf(bot: BotConfig) {
+function identityOf(bot: BotConfig, conn: BotConnection) {
   return {
-    deviceId: bot.deviceId,
-    clientId: bot.clientId,
-    boardName: bot.boardName,
-    firmwareVersion: bot.firmwareVersion,
+    deviceId: conn.deviceId,
+    clientId: conn.clientId,
+    boardName: conn.boardName,
+    firmwareVersion: conn.firmwareVersion,
     language: bot.language,
   };
 }
@@ -25,12 +30,12 @@ function obj<T>(v: unknown): T | undefined {
 }
 
 /** POST <otaUrl> with the device identity (see main/ota.cc CheckVersion). */
-export async function checkOta(bot: BotConfig): Promise<OtaCheckResult> {
+export async function checkOta(bot: BotConfig, conn: BotConnection): Promise<OtaCheckResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const identity = identityOf(bot);
-    const upstream = await fetch(bot.otaUrl, {
+    const identity = identityOf(bot, conn);
+    const upstream = await fetch(conn.otaUrl, {
       method: "POST",
       headers: buildOtaHeaders(identity),
       body: JSON.stringify(buildOtaRequestBody(identity)),
@@ -78,13 +83,16 @@ export async function checkOta(bot: BotConfig): Promise<OtaCheckResult> {
 }
 
 /** POST <otaUrl>/activate with `{}` (activation v1, see main/ota.cc Activate). */
-export async function activateOta(bot: BotConfig): Promise<OtaActivateResult> {
+export async function activateOta(
+  bot: BotConfig,
+  conn: BotConnection
+): Promise<OtaActivateResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
   try {
-    const upstream = await fetch(buildActivationUrl(bot.otaUrl), {
+    const upstream = await fetch(buildActivationUrl(conn.otaUrl), {
       method: "POST",
-      headers: buildOtaHeaders(identityOf(bot)),
+      headers: buildOtaHeaders(identityOf(bot, conn)),
       body: "{}",
       signal: controller.signal,
       cache: "no-store",
